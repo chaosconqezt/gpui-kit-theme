@@ -1,0 +1,21 @@
+{
+  "window": "#191714",
+  "chrome": "#201D19",
+  "panel": "#26221D",
+  "row_alt": "#1F1B18",
+  "row_hover": "#2D2722",
+  "row_selected": "#3A322A",
+  "border": "#3A332C",
+  "text": "#EDE7DE",
+  "text_muted": "#A79C8F",
+  "text_on_accent": "#1B1712",
+  "accent": "#DDB27C",
+  "control": "#2E2924",
+  "control_hover": "#3A332C",
+  "info": "#58B4E8",
+  "success": "#7FCB8F",
+  "warning": "#E6B450",
+  "destructive": "#E07A66",
+  "danger": "#EF8080",
+  "folder": "#9C9285"
+}
