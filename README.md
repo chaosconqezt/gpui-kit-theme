@@ -26,6 +26,21 @@ An application that persists its own mode and theme document uses `apply`:
 gpui_kit_theme::apply(preference, &config, &overrides, Some(window), cx)?;
 ```
 
+## Typography and density
+
+The family uses one text size and one compact control size:
+
+```rust
+use gpui_kit::component::Sizable as _;
+use gpui_kit_theme::{CONTROL_SIZE, TextToken as _};
+
+div().text_body().child("One size for every glyph");
+Button::new("compact").small(); // equal to CONTROL_SIZE
+```
+
+`ROW_HEIGHT`, `RADIUS_CONTROL`, `RADIUS_SURFACE`, `FOCUS_RING` and `SHADOW`
+describe the shared desktop rhythm; layout metrics stay in the application.
+
 ## Overrides
 
 `Overrides` keeps the family surfaces, type scale, and density while letting an

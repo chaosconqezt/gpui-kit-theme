@@ -4,7 +4,7 @@
 //! these values instead of restating physical sizes in their views.
 
 use gpui_kit::component::Size;
-use gpui_kit::{Rems, rems};
+use gpui_kit::{Rems, Styled, rems};
 
 /// The single text size of the interface: the framework's `text_sm` step.
 pub const TEXT_REMS: f32 = 0.875;
@@ -29,3 +29,17 @@ pub const SHADOW: bool = false;
 
 /// The compact component size used across the family.
 pub const CONTROL_SIZE: Size = Size::Small;
+
+/// Applies [`TEXT`] to anything that can carry a text style.
+///
+/// GPUI Kit components pick their own text steps internally; wrapping them in
+/// this token at the call site keeps every visible glyph on the family's single
+/// text size.
+pub trait TextToken: Styled + Sized {
+    /// Renders this element's text at the interface's single text size.
+    fn text_body(self) -> Self {
+        self.text_size(TEXT)
+    }
+}
+
+impl<T: Styled> TextToken for T {}
