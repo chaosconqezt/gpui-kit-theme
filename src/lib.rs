@@ -5,7 +5,8 @@
 //! applications; an application changes only its accent or window surface
 //! through [`Overrides`].
 
-mod color;
+pub mod checks;
+pub mod color;
 pub mod gpui;
 pub mod overrides;
 pub mod palette;
@@ -16,18 +17,27 @@ pub mod tokens;
 
 use std::path::Path;
 
-pub use gpui::{apply, install};
-pub use overrides::Overrides;
-pub use palette::{Palette, ThemeConfig};
+pub use gpui::{ActivePalette, active_palette, apply, install, style_title_bar, watch};
+pub use overrides::{AccentSource, ColorSource, Overrides};
+pub use palette::{Palette, ThemeConfig, ThemeDocuments};
 pub use preferences::ThemePreference;
+pub use system::HighContrastColors;
 pub use tokens::*;
 
-/// The guaranteed family fallback compiled into the binary.
+/// The guaranteed dark family fallback compiled into the binary.
 pub const EMBEDDED_DARK: &str = include_str!("../themes/family-dark.json");
 
-/// Parses the embedded family theme.
+/// The guaranteed light family fallback compiled into the binary.
+pub const EMBEDDED_LIGHT: &str = include_str!("../themes/family-light.json");
+
+/// Parses the embedded dark family theme.
 pub fn embedded() -> Result<ThemeConfig, String> {
     ThemeConfig::embedded()
+}
+
+/// Parses both embedded family themes.
+pub fn embedded_documents() -> Result<ThemeDocuments, String> {
+    ThemeDocuments::embedded()
 }
 
 /// Reads a theme document from `path`.

@@ -17,5 +17,6 @@
   "warning": "#E6B450",
   "destructive": "#E07A66",
   "danger": "#EF8080",
-  "folder": "#9C9285"
+  "folder": "#9C9285",
+  "mark": "#00B8CC"
 }

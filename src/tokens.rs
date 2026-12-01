@@ -4,7 +4,7 @@
 //! these values instead of restating physical sizes in their views.
 
 use gpui_kit::component::Size;
-use gpui_kit::{Rems, Styled, rems};
+use gpui_kit::{Pixels, Rems, Styled, px, rems};
 
 /// The single text size of the interface: the framework's `text_sm` step.
 pub const TEXT_REMS: f32 = 0.875;
@@ -13,7 +13,23 @@ pub const TEXT_REMS: f32 = 0.875;
 pub const TEXT: Rems = rems(TEXT_REMS);
 
 /// One row pitch for lists and tables (the 24 px Explorer rhythm).
-pub const ROW_HEIGHT: Rems = rems(1.75);
+pub const ROW_HEIGHT_REMS: f32 = 1.75;
+
+/// [`ROW_HEIGHT_REMS`] as a GPUI length token.
+pub const ROW_HEIGHT: Rems = rems(ROW_HEIGHT_REMS);
+
+/// Width of the vertical mark strip. The strip is the non-color duplicate of
+/// the mark tone, so a color-blind user still sees the marked row.
+pub const MARK_BAR: Pixels = px(3.0);
+
+/// Marker slot: the 3 px strip plus a 6 px gap before the row content.
+pub const MARK_SLOT: Pixels = px(9.0);
+
+/// Width of the accent bar that marks the row under the cursor.
+pub const CURSOR_BAR: Pixels = px(2.0);
+
+/// Underline of the active pane header.
+pub const PANE_UNDERLINE: Pixels = px(1.0);
 
 /// Radius of ordinary controls.
 pub const RADIUS_CONTROL: f32 = 4.0;
@@ -30,11 +46,25 @@ pub const SHADOW: bool = false;
 /// The compact component size used across the family.
 pub const CONTROL_SIZE: Size = Size::Small;
 
+/// The common icon-only toolbar control: 2.333 rem, so it follows the body
+/// text and the system scale.
+///
+/// At the family body size of 13 px (Windows 12 px + the 1 px boost) and the
+/// 100% scale this is ≈34.7 px; keeping it in rem means the control grows with
+/// the text instead of clipping it.
+pub const TOOLBAR_CONTROL: Rems = rems(2.333_333_3);
+
+/// The glyph inside [`TOOLBAR_CONTROL`]: 16 px at the same 100% scale.
+///
+/// The component derives this from the toolbar step; the token exists so a
+/// toolbar can pin the glyph without restating physical sizes.
+pub const TOOLBAR_ICON: Rems = rems(1.166_666_7);
+
 /// Applies [`TEXT`] to anything that can carry a text style.
 ///
-/// GPUI Kit components pick their own text steps internally; wrapping them in
-/// this token at the call site keeps every visible glyph on the family's single
-/// text size.
+/// This sets the text size inherited by descendants. A component that pins its
+/// own step internally can still override it, so use this where the component
+/// leaves the size to the caller.
 pub trait TextToken: Styled + Sized {
     /// Renders this element's text at the interface's single text size.
     fn text_body(self) -> Self {

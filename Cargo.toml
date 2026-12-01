@@ -1,20 +1,52 @@
 [package]
 name = "gpui-kit-theme"
-version = "0.2.0"
+version = "0.7.0"
 edition = "2024"
 rust-version = "1.100.1"
 description = "Shared design tokens and GPUI Kit theme for the vibe-code desktop apps"
 license = "MIT"
 
 [dependencies]
-gpui-kit = "0.11.0"
+# In 0.12 `component` no longer pulls the GPUI facade on its own: `gpui-pre`
+# provides the `gpui` re-export the theme's public types are built on.
+gpui-kit = { version = "0.12.0", default-features = false, features = ["component", "gpui-pre"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
+# Standalone crate: it has no parent workspace, so it deliberately inherits no
+# workspace lints. The empty table documents that intent for Cargo.
+[lints]
+
 [target.'cfg(windows)'.dependencies]
+# `Window` implements `raw_window_handle::HasWindowHandle`; the trait must come
+# from the same 0.6 line gpui uses to expose the native HWND.
+raw-window-handle = "0.6"
 windows = { version = "0.62", features = [
+    "UI_ViewManagement",
     "Win32_Foundation",
+    "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
+    "Win32_System_Com",
+    "Win32_UI_Accessibility",
     "Win32_UI_HiDpi",
+    "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+# Standalone builds use the same profiles as the apps that consume the crate.
+# As a path dependency these sections are ignored: the consuming workspace's
+# profile applies.
+[profile.dev]
+opt-level = 0
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 3
+debug = false
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+strip = true
+panic = "abort"
+debug = false

@@ -1,39 +1,158 @@
 //! Application-facing semantic roles built from the family palette.
 //!
-//! Views should ask for a role (`cursor_background`, `folder_icon`) instead of
-//! reusing a raw framework color whose meaning differs between products.
+//! Two channels, like Total / Double Commander:
+//!
+//! * the **cursor** owns the fill — one accent row, in both panes;
+//! * the **mark** owns the text colour and a strip — the row keeps the normal
+//!   background, so a list of marks reads as a list, not as a wall of tints.
+//!
+//! The two channels never compete: a cursor does not erase a mark (the strip
+//! stays), and a mark does not erase a cursor (the fill stays accent).
+//!
+//! The mark colour is a document colour (`palette.mark`). It is *not* derived
+//! from the accent and is never rotated away from it: the accent lives in the
+//! fill, the mark lives in the text, so no hue collision is possible.
 
 use gpui_kit::Hsla;
 
+use crate::color::{contrast_ratio, mix_towards, text_on, text_on_preferred, with_lightness};
 use crate::palette::Palette;
 
-/// Background of a selected row.
-pub fn selection_background(palette: &Palette) -> Hsla {
-    palette.row_selected
+/// Hover: content mixed 4 % towards text. Barely visible on purpose —
+/// Commander-style lists have no hover state at all; this is only a hint.
+const HOVER_TINT: f32 = 0.04;
+
+/// Minimum contrast of the mark name against the row it is drawn on.
+const MIN_TEXT_CONTRAST: f32 = 4.5;
+
+/// Minimum contrast of the mark strip against the actual row fill.
+///
+/// A marked row under the cursor is painted with the accent, so the strip
+/// cannot simply reuse the name colour: it is lifted or lowered until the
+/// strip still reads on that fill.
+const MIN_BAR_CONTRAST: f32 = 3.0;
+
+/// What a row looks like: cursor, mark and hover are independent flags.
+///
+/// `active` is kept for the caller (panel header, status) but no longer
+/// changes the row fill: both panes show the cursor with the same accent, the
+/// way Commander does it. Focus is shown by the header underline.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RowLook {
+    pub cursor: bool,
+    pub marked: bool,
+    pub hover: bool,
+    pub active: bool,
 }
 
-/// Background of the row under the cursor; an inactive pane is muted.
-pub fn cursor_background(palette: &Palette, active: bool) -> Hsla {
-    if active {
-        palette.row_selected
-    } else {
-        palette.control
+impl RowLook {
+    /// Background for this look.
+    pub fn background(self, palette: &Palette) -> Hsla {
+        row_background(self, palette)
     }
+
+    /// Body text for this look (size, date).
+    pub fn foreground(self, palette: &Palette) -> Hsla {
+        row_foreground(self, palette)
+    }
+
+    /// File-name text for this look.
+    pub fn name_foreground(self, palette: &Palette) -> Hsla {
+        row_name_foreground(self, palette)
+    }
+
+    /// The mark strip, when the row is marked.
+    pub fn mark_bar(self, palette: &Palette) -> Option<Hsla> {
+        mark_bar(self, palette)
+    }
+}
+
+/// Background of the row under the cursor: the system accent, as it is.
+///
+/// `active` is ignored on purpose: an inactive pane keeps the same cursor so
+/// the position is always visible. Which pane is focused is carried by the
+/// header underline and the status line.
+pub fn cursor_background(palette: &Palette, _active: bool) -> Hsla {
+    palette.accent.alpha(1.0)
 }
 
 /// Text of the row under the cursor.
 pub fn cursor_foreground(palette: &Palette) -> Hsla {
-    palette.text
+    text_on_preferred(cursor_background(palette, true), palette.row_selected_text)
 }
 
-/// Background of a marked row that is not under the cursor.
+/// Background of a selected row (framework compatibility).
+pub fn selection_background(palette: &Palette) -> Hsla {
+    palette.row_selected
+}
+
+/// Text of a selected row.
+pub fn selection_foreground(palette: &Palette) -> Hsla {
+    palette.row_selected_text
+}
+
+/// Neutral hover backing: content mixed towards text by [`HOVER_TINT`].
+pub fn hover_background(palette: &Palette) -> Hsla {
+    mix_towards(palette.content, palette.text, HOVER_TINT)
+}
+
+/// The mark colour: name text and strip.
+///
+/// Readable on the row it is drawn on, hue preserved — a cyan document mark
+/// stays cyan, it is only lightened or darkened until it reads.
+pub fn mark_color(palette: &Palette) -> Hsla {
+    readable_on(palette.mark, palette.content, MIN_TEXT_CONTRAST)
+}
+
+/// Alias of [`mark_color`] under the pre-0.5 name.
+///
+/// The tone is no longer deflected from the accent, so both names return the
+/// same document colour.
+pub fn mark_tone(palette: &Palette) -> Hsla {
+    mark_color(palette)
+}
+
+/// A marked row has no fill of its own: the mark is carried by the name and
+/// the strip. Returning `content` keeps every caller that asks for a fill
+/// working without a special case.
 pub fn marked_background(palette: &Palette) -> Hsla {
-    palette.accent.opacity(0.22)
+    palette.content
 }
 
-/// Text of a marked row.
+/// Body text of a marked row: unchanged, the name carries the colour.
 pub fn marked_foreground(palette: &Palette) -> Hsla {
     palette.text
+}
+
+/// File-name text of a marked row.
+pub fn marked_name(palette: &Palette) -> Hsla {
+    mark_color(palette)
+}
+
+/// The mark strip, when the row is marked.
+///
+/// Painted independently of the fill, so a marked row under the cursor keeps
+/// both signals: accent fill plus the strip. The strip is re-read against the
+/// actual fill, otherwise an accent fill would swallow it.
+pub fn mark_bar(look: RowLook, palette: &Palette) -> Option<Hsla> {
+    look.marked.then(|| {
+        readable_on(
+            mark_color(palette),
+            row_background(look, palette),
+            MIN_BAR_CONTRAST,
+        )
+    })
+}
+
+/// Accent bar next to the cursor row. Kept for callers that still draw it;
+/// against an accent fill it is invisible, so it is optional visually.
+pub fn cursor_bar(palette: &Palette) -> Hsla {
+    palette.accent
+}
+
+/// Underline of the active pane header.
+pub fn pane_header_underline(palette: &Palette) -> Hsla {
+    palette.accent
 }
 
 /// Folder icon color.
@@ -48,10 +167,66 @@ pub fn file_icon(palette: &Palette) -> Hsla {
 
 /// An entry missing from the neighboring pane.
 pub fn compare_missing(palette: &Palette) -> Hsla {
-    palette.warning
+    palette.danger
 }
 
 /// An entry newer than its counterpart.
 pub fn compare_newer(palette: &Palette) -> Hsla {
-    palette.success
+    palette.warning
 }
+
+/// Background of a list row.
+///
+/// Priority is cursor → hover → content. Marks never fill a row.
+pub fn row_background(look: RowLook, palette: &Palette) -> Hsla {
+    if look.cursor {
+        cursor_background(palette, look.active)
+    } else if look.hover {
+        hover_background(palette)
+    } else {
+        palette.content
+    }
+}
+
+/// Body text of a list row.
+pub fn row_foreground(look: RowLook, palette: &Palette) -> Hsla {
+    if look.cursor {
+        cursor_foreground(palette)
+    } else {
+        palette.text
+    }
+}
+
+/// File-name text of a list row.
+///
+/// A mark owns the name colour even when the cursor is elsewhere; under the
+/// cursor the name uses the cursor text (the accent fill is the stronger
+/// signal) and the strip keeps the mark visible.
+pub fn row_name_foreground(look: RowLook, palette: &Palette) -> Hsla {
+    if look.cursor {
+        cursor_foreground(palette)
+    } else if look.marked {
+        marked_name(palette)
+    } else {
+        palette.text
+    }
+}
+
+/// Lifts or lowers `color` until it reads on `fill`, keeping its hue.
+fn readable_on(color: Hsla, fill: Hsla, min_contrast: f32) -> Hsla {
+    if contrast_ratio(color, fill) >= min_contrast {
+        return color;
+    }
+
+    let direction = if fill.l < 0.5 { 1.0 } else { -1.0 };
+    for step in 1..=20 {
+        let candidate = with_lightness(color, direction * 0.03 * step as f32);
+        if contrast_ratio(candidate, fill) >= min_contrast {
+            return candidate;
+        }
+    }
+    text_on(fill)
+}
+
+#[cfg(test)]
+mod tests;
