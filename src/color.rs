@@ -215,10 +215,10 @@ pub(crate) fn mix_towards(base: Hsla, other: Hsla, amount: f32) -> Hsla {
     base.mix_oklab(other, 1.0 - amount.clamp(0.0, 1.0))
 }
 
-/// The active window title bar, measured from Explorer: `#0A0A0A` in dark mode
-/// and white in light mode, separately from the header/status surfaces.
+/// The active window title bar: a step above the chrome, not near-black — the
+/// caption reads as part of the surface ladder while staying its own band.
 pub(crate) fn title_bar_color(dark: bool) -> Hsla {
-    Hsla::from(rgb(if dark { 0x0A_0A_0A } else { 0xFF_FF_FF }))
+    Hsla::from(rgb(if dark { 0x26_26_26 } else { 0xFF_FF_FF }))
 }
 
 /// Explorer's dark file canvas: the backing under the file list/table.
@@ -274,17 +274,19 @@ pub(crate) struct Surfaces {
 pub(crate) fn explorer_surfaces(base: Hsla, dark: bool) -> Surfaces {
     if dark {
         // `base` is Explorer's file canvas (`#191919`); panels and controls
-        // step up towards the chrome, and selection stays close to it.
+        // step up towards the chrome, and selection stays close to it. The
+        // steps are widened past Explorer's own so neighbouring bands stay
+        // distinguishable on large surfaces.
         Surfaces {
             content: base,
-            chrome: with_lightness(base, 0.0275),
-            panel: with_lightness(base, 0.051),
-            row_alt: with_lightness(base, 0.012),
-            row_hover: with_lightness(base, 0.066),
-            row_selected: with_lightness(base, 0.078),
-            control: with_lightness(base, 0.0667),
-            control_hover: with_lightness(base, 0.0824),
-            border: with_lightness(base, 0.102),
+            chrome: with_lightness(base, 0.045),
+            panel: with_lightness(base, 0.072),
+            row_alt: with_lightness(base, 0.016),
+            row_hover: with_lightness(base, 0.084),
+            row_selected: with_lightness(base, 0.098),
+            control: with_lightness(base, 0.08),
+            control_hover: with_lightness(base, 0.10),
+            border: with_lightness(base, 0.13),
         }
     } else {
         // `content` clamps at white, so `chrome` is #F3F3F3 both when Windows
@@ -295,13 +297,13 @@ pub(crate) fn explorer_surfaces(base: Hsla, dark: bool) -> Surfaces {
         Surfaces {
             content,
             chrome: with_lightness(content, -0.047),
-            panel: with_lightness(content, -0.067),
-            row_alt: with_lightness(content, -0.0314),
-            row_hover: with_lightness(content, -0.0706),
-            row_selected: with_lightness(content, -0.09),
-            control: with_lightness(content, -0.085),
-            control_hover: with_lightness(content, -0.11),
-            border: with_lightness(content, -0.161),
+            panel: with_lightness(content, -0.085),
+            row_alt: with_lightness(content, -0.036),
+            row_hover: with_lightness(content, -0.085),
+            row_selected: with_lightness(content, -0.105),
+            control: with_lightness(content, -0.10),
+            control_hover: with_lightness(content, -0.125),
+            border: with_lightness(content, -0.18),
         }
     }
 }
@@ -390,15 +392,15 @@ mod tests {
         let canvas = dark_canvas();
         let surfaces = explorer_surfaces(canvas, true);
         assert!((surfaces.content.l - gray(0x19_19_19).l).abs() < 0.002);
-        assert!((surfaces.chrome.l - gray(0x20_20_20).l).abs() < 0.002);
-        assert!((surfaces.panel.l - gray(0x26_26_26).l).abs() < 0.002);
-        assert!((surfaces.control.l - gray(0x2A_2A_2A).l).abs() < 0.002);
-        // Selection and hover stay close to Explorer's real dark rows.
-        assert_eq!(to_hex(surfaces.row_alt), "#1C1C1C");
-        assert_eq!(to_hex(surfaces.row_hover), "#2A2A2A");
-        assert_eq!(to_hex(surfaces.row_selected), "#2D2D2D");
-        assert_eq!(to_hex(surfaces.control_hover), "#2E2E2E");
-        assert_eq!(to_hex(surfaces.border), "#333333");
+        assert!((surfaces.chrome.l - gray(0x24_24_24).l).abs() < 0.002);
+        assert!((surfaces.panel.l - gray(0x2B_2B_2B).l).abs() < 0.002);
+        assert!((surfaces.control.l - gray(0x2D_2D_2D).l).abs() < 0.002);
+        // Steps are widened past Explorer's own so bands stay distinguishable.
+        assert_eq!(to_hex(surfaces.row_alt), "#1D1D1D");
+        assert_eq!(to_hex(surfaces.row_hover), "#2E2E2E");
+        assert_eq!(to_hex(surfaces.row_selected), "#323232");
+        assert_eq!(to_hex(surfaces.control_hover), "#333333");
+        assert_eq!(to_hex(surfaces.border), "#3A3A3A");
     }
 
     #[test]

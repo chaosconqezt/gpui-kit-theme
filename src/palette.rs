@@ -108,9 +108,9 @@ impl ThemeConfig {
             // the system palette or a background override.
             content: window,
             chrome,
-            // Explorer paints the active title bar black in dark mode and white
-            // in light mode, separately from the header fill.
-            title_bar: title_bar_color(mode.is_dark()),
+            // The active caption steps up from the family chrome so it stays
+            // its own band without merging with the header in either mode.
+            title_bar: with_lightness(chrome, 0.03),
             panel: parse_hex(&self.panel)?,
             row_alt: parse_hex(&self.row_alt)?,
             row_hover: parse_hex(&self.row_hover)?,
@@ -1025,13 +1025,13 @@ mod tests {
 
         assert_eq!(to_hex(palette.window), "#202020");
         assert_eq!(to_hex(palette.content), "#191919");
-        assert_eq!(to_hex(palette.panel), "#262626");
+        assert_eq!(to_hex(palette.panel), "#2B2B2B");
         assert_eq!(to_hex(palette.input), "#101010");
         assert_eq!(
             to_hex(palette.to_theme_color(ThemeMode::Dark).input),
             "#101010"
         );
-        assert_eq!(to_hex(palette.row_selected), "#2D2D2D");
+        assert_eq!(to_hex(palette.row_selected), "#323232");
         assert!(palette.panel.l > palette.window.l);
         assert!(palette.border.l > palette.panel.l);
         assert!(palette.input.l < palette.panel.l);

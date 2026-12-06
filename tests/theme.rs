@@ -25,14 +25,14 @@ fn embedded_themes_are_valid() {
     let dark = dark_palette();
     assert!(dark.window.l < dark.text.l);
     assert!(dark.panel.l > dark.window.l);
-    // The active title bar is its own Explorer role, not the chrome fill.
-    assert_eq!(dark.title_bar, Hsla::from(rgb(0x0A_0A_0A)));
+    // The active title bar is its own step above the family chrome.
+    assert!(dark.title_bar.l > dark.chrome.l);
 
     let light = light_palette();
     assert!(light.window.l > light.text.l);
     assert!(light.panel.l < light.window.l);
     assert!(light.text_muted.l > light.text.l);
-    assert_eq!(light.title_bar, Hsla::from(rgb(0xFF_FF_FF)));
+    assert!(light.title_bar.l > light.chrome.l);
 }
 
 #[test]
@@ -249,7 +249,7 @@ fn registered_framework_theme_keeps_family_colors_and_name() {
     assert_eq!(theme.primary.to_hex(), palette.accent.to_hex());
     assert_eq!(theme.border.to_hex(), palette.border.to_hex());
     assert_eq!(theme.input.to_hex(), palette.input.to_hex());
-    assert_eq!(theme.title_bar.to_hex(), "#0A0A0A");
+    assert_eq!(theme.title_bar.to_hex(), palette.title_bar.to_hex());
     // The framework's default background must not survive the registration.
     assert_ne!(
         theme.background.to_hex(),
