@@ -249,15 +249,15 @@ pub(crate) fn muted_text(text: Hsla, window: Hsla, min_contrast: f32) -> Hsla {
     best
 }
 
-/// The Explorer surface ladder for a window colour.
+/// The Explorer surface ladder for a base colour.
 ///
-/// Dark mode steps brighter from the window (`#202020`) up to controls and
-/// borders while the file area sits on a darker backing (`#191919`). Light mode
-/// keeps the window chrome light gray (`#F3F3F3`), the file area white and the
-/// panels slightly lighter than the chrome.
+/// Dark mode takes the file canvas (`#191919`) as the base and steps brighter:
+/// chrome (`#202020`), panels, controls and borders. The application window
+/// itself is the chrome step, not the canvas. Light mode takes the window
+/// background as the base, keeps the chrome light gray (`#F3F3F3`), makes the
+/// file area white, and steps panels, controls and borders darker.
 pub(crate) struct Surfaces {
-    /// Backing of the file list/table: darker than the window in dark mode,
-    /// white in light mode.
+    /// Backing of the file list/table: the file canvas, white in light mode.
     pub content: Hsla,
     /// Header surfaces: table/list heads, sidebar, tab bar and status bar.
     pub chrome: Hsla,
@@ -271,36 +271,54 @@ pub(crate) struct Surfaces {
     pub border: Hsla,
 }
 
-pub(crate) fn explorer_surfaces(window: Hsla, dark: bool) -> Surfaces {
+pub(crate) fn explorer_surfaces(base: Hsla, dark: bool) -> Surfaces {
     if dark {
-        // `window` is the file canvas (`#191919` in the system palette); the
-        // chrome, controls and borders step up to Explorer's `#202020`+.
+        // `base` is Explorer's file canvas (`#191919`); panels and controls
+        // step up towards the chrome, and selection stays close to it.
         Surfaces {
-            content: window,
-            chrome: with_lightness(window, 0.0275),
-            panel: with_lightness(window, 0.0745),
-            row_alt: with_lightness(window, 0.0235),
-            row_hover: with_lightness(window, 0.11),
-            row_selected: with_lightness(window, 0.1375),
-            control: with_lightness(window, 0.0825),
-            control_hover: with_lightness(window, 0.1295),
-            border: with_lightness(window, 0.1025),
+            content: base,
+            chrome: with_lightness(base, 0.0275),
+            panel: with_lightness(base, 0.051),
+            row_alt: with_lightness(base, 0.012),
+            row_hover: with_lightness(base, 0.066),
+            row_selected: with_lightness(base, 0.078),
+            control: with_lightness(base, 0.0667),
+            control_hover: with_lightness(base, 0.0824),
+            border: with_lightness(base, 0.102),
         }
     } else {
         // `content` clamps at white, so `chrome` is #F3F3F3 both when Windows
-        // reports a white background and when it reports #F3F3F3.
-        let content = with_lightness(window, 0.047);
+        // reports a white background and when it reports #F3F3F3. The family
+        // light ladder steps darker from the chrome: panel, then control, then
+        // the border.
+        let content = with_lightness(base, 0.047);
         Surfaces {
             content,
             chrome: with_lightness(content, -0.047),
-            panel: with_lightness(content, -0.0235),
+            panel: with_lightness(content, -0.067),
             row_alt: with_lightness(content, -0.0314),
             row_hover: with_lightness(content, -0.0706),
             row_selected: with_lightness(content, -0.09),
-            control: with_lightness(content, -0.059),
-            control_hover: with_lightness(content, -0.094),
+            control: with_lightness(content, -0.085),
+            control_hover: with_lightness(content, -0.11),
             border: with_lightness(content, -0.161),
         }
+    }
+}
+
+/// The border colour GPUI Kit uses for text fields.
+///
+/// The framework paints an input well as a translucent tint of its `input`
+/// border over the surface behind it. Dark mode therefore needs a much darker
+/// border than the card: on a `#262626` panel it lands near `#1F1F1F`, so the
+/// field reads as a recessed well instead of a light gray block. Light mode
+/// keeps the shared border, because the framework fills the well from the
+/// window colour there.
+pub(crate) fn field_border(content: Hsla, border: Hsla, dark: bool) -> Hsla {
+    if dark {
+        with_lightness(content, -0.035)
+    } else {
+        border
     }
 }
 
@@ -373,19 +391,42 @@ mod tests {
         let surfaces = explorer_surfaces(canvas, true);
         assert!((surfaces.content.l - gray(0x19_19_19).l).abs() < 0.002);
         assert!((surfaces.chrome.l - gray(0x20_20_20).l).abs() < 0.002);
-        assert!((surfaces.panel.l - gray(0x2C_2C_2C).l).abs() < 0.002);
-        assert!((surfaces.control.l - gray(0x2E_2E_2E).l).abs() < 0.002);
-        assert_ne!(surfaces.control, surfaces.row_hover);
-        assert!(surfaces.border.l < gray(0x44_44_44).l);
+        assert!((surfaces.panel.l - gray(0x26_26_26).l).abs() < 0.002);
+        assert!((surfaces.control.l - gray(0x2A_2A_2A).l).abs() < 0.002);
+        // Selection and hover stay close to Explorer's real dark rows.
+        assert_eq!(to_hex(surfaces.row_alt), "#1C1C1C");
+        assert_eq!(to_hex(surfaces.row_hover), "#2A2A2A");
+        assert_eq!(to_hex(surfaces.row_selected), "#2D2D2D");
+        assert_eq!(to_hex(surfaces.control_hover), "#2E2E2E");
+        assert_eq!(to_hex(surfaces.border), "#333333");
     }
 
     #[test]
-    fn light_ladder_keeps_chrome_gray_and_content_white() {
+    fn dark_fields_get_a_recessed_border() {
+        let surfaces = explorer_surfaces(dark_canvas(), true);
+        let field = field_border(surfaces.content, surfaces.border, true);
+        assert_eq!(to_hex(field), "#101010");
+        assert!(field.l < surfaces.panel.l);
+        assert!(field.l < surfaces.border.l);
+    }
+
+    #[test]
+    fn light_fields_keep_the_shared_border() {
+        let surfaces = explorer_surfaces(gray(0xF3_F3_F3), false);
+        assert_eq!(
+            field_border(surfaces.content, surfaces.border, false),
+            surfaces.border
+        );
+    }
+
+    #[test]
+    fn light_ladder_steps_darker_from_chrome() {
         let surfaces = explorer_surfaces(gray(0xF3_F3_F3), false);
         assert!((surfaces.content.l - 1.0).abs() < 0.002);
         assert!((surfaces.chrome.l - gray(0xF3_F3_F3).l).abs() < 0.002);
-        assert!(surfaces.panel.l > surfaces.chrome.l);
-        assert!(surfaces.control.l < surfaces.chrome.l);
+        assert!(surfaces.panel.l < surfaces.chrome.l);
+        assert!(surfaces.control.l < surfaces.panel.l);
+        assert!(surfaces.border.l < surfaces.control.l);
     }
 
     #[test]

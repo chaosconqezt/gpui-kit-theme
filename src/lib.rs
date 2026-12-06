@@ -13,6 +13,7 @@ pub mod palette;
 pub mod preferences;
 pub mod roles;
 pub mod system;
+pub mod title_bar;
 pub mod tokens;
 
 use std::path::Path;

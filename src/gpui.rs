@@ -249,9 +249,10 @@ fn framework_config(
     config.radius_lg = Some(tokens::RADIUS_SURFACE as usize);
     config.shadow = Some(tokens::SHADOW);
 
-    // Inputs and text areas paint their own surface from the highlight theme.
-    // Use the content canvas rather than the button fill, so editing fields do
-    // not look like ordinary controls.
+    // Editors and text areas paint their own surface from the highlight theme;
+    // keep it on the content canvas rather than the button fill. Single-line
+    // inputs take their well from `ThemeColor::input`, which the palette already
+    // resolves as a recessed dark tone.
     let mut highlight = HighlightThemeStyle::default();
     highlight.editor_background = Some(colors.table);
     highlight.editor_foreground = Some(colors.foreground);
@@ -304,8 +305,10 @@ mod tests {
         assert_eq!(palette.text, look.foreground.unwrap());
         assert_ne!(palette.window, family.window);
         assert!(palette.content.l > palette.window.l);
-        assert!(palette.panel.l > palette.window.l);
-        assert!(palette.border.l < palette.window.l);
+        assert!(palette.chrome.l <= palette.window.l);
+        assert!(palette.panel.l < palette.chrome.l);
+        assert!(palette.control.l < palette.panel.l);
+        assert!(palette.border.l < palette.control.l);
         assert_ne!(palette.title_bar, palette.chrome);
     }
 

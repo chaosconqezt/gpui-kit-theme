@@ -99,6 +99,38 @@ fn mark_name_is_readable_and_not_the_body_text() {
 }
 
 #[test]
+fn active_title_bar_is_its_own_step_and_inactive_returns_to_chrome() {
+    for (mode, palette) in palettes() {
+        let active = title_bar_look(&palette, true);
+        let inactive = title_bar_look(&palette, false);
+
+        assert_eq!(active.background, palette.title_bar, "{mode}: активный фон");
+        assert_ne!(
+            active.background, palette.chrome,
+            "{mode}: заголовок слился с шапкой"
+        );
+        assert_eq!(
+            inactive.background, palette.chrome,
+            "{mode}: неактивное окно не вернулось к шапке"
+        );
+        assert_eq!(inactive.foreground, palette.text_muted);
+
+        for (label, look) in [("активный", active), ("неактивный", inactive)] {
+            let title = contrast_ratio(look.foreground, look.background);
+            let muted = contrast_ratio(look.muted, look.background);
+            assert!(
+                title >= 4.5,
+                "{mode}/{label}: текст заголовка {title:.2} < 4.5"
+            );
+            assert!(
+                muted >= 4.5,
+                "{mode}/{label}: приглушённый текст заголовка {muted:.2} < 4.5"
+            );
+        }
+    }
+}
+
+#[test]
 fn hover_is_a_hint_not_a_state() {
     for (mode, palette) in palettes() {
         let hover = hover_background(&palette);

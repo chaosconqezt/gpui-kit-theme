@@ -216,6 +216,7 @@ mod platform {
         contrast_ratio, dark_canvas, explorer_surfaces, mix_towards, muted_text, text_on,
         text_on_preferred, title_bar_color, with_lightness,
     };
+    use crate::roles::title_bar_look;
 
     use super::{
         FALLBACK_BODY_SIZE, HighContrastColors, MIN_TEXT_SCALE, Palette, SystemColors, SystemLook,
@@ -354,14 +355,11 @@ mod platform {
 
         let dark = background.l < 0.5;
         let direction = if dark { 1.0 } else { -1.0 };
-        // The file canvas is Explorer's `#191919`, not the `#202020` chrome
-        // Windows reports for the dark background.
-        let window = if dark {
-            dark_canvas()
-        } else {
-            normalize_window(background)
-        };
-        let surfaces = explorer_surfaces(window, dark);
+        // The window is the normalized shell surface (`#202020` in dark mode);
+        // the file canvas is its own darker role (`#191919`).
+        let window = normalize_window(background);
+        let canvas = if dark { dark_canvas() } else { window };
+        let surfaces = explorer_surfaces(canvas, dark);
         let text = if contrast_ratio(foreground, window) >= TEXT_CONTRAST {
             foreground
         } else {
@@ -508,14 +506,17 @@ mod platform {
 
     impl TitleBarStyle {
         fn from_palette(palette: &Palette) -> Self {
+            // One source for the native caption and the custom client caption:
+            // the active bar is its own role, the inactive one falls back to
+            // the chrome surface with muted text.
+            let active = title_bar_look(palette, true);
+            let inactive = title_bar_look(palette, false);
             Self {
-                dark: palette.title_bar.l < 0.5,
-                active_caption: caption_colorref(palette.title_bar),
-                active_text: caption_colorref(text_on(palette.title_bar)),
-                // Explorer steps the inactive caption back to the chrome
-                // surface and dims the title instead of keeping it active-black.
-                inactive_caption: caption_colorref(palette.chrome),
-                inactive_text: caption_colorref(palette.text_muted),
+                dark: active.background.l < 0.5,
+                active_caption: caption_colorref(active.background),
+                active_text: caption_colorref(active.foreground),
+                inactive_caption: caption_colorref(inactive.background),
+                inactive_text: caption_colorref(inactive.foreground),
             }
         }
     }

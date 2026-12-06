@@ -70,9 +70,11 @@ Button::new("toolbar")
 `TOOLBAR_CONTROL` is the common icon-only toolbar control: 2.333 rem, so it
 follows the body text and the system scale (≈34.7 px at the 100 % scale), and
 `TOOLBAR_ICON` is the 1.167 rem glyph inside it. Both stay in rem, so they follow
-the system text scale. `ROW_HEIGHT`, `RADIUS_CONTROL`, `RADIUS_SURFACE`,
-`FOCUS_RING` and `SHADOW` describe the shared desktop rhythm; layout metrics
-stay in the application.
+the system text scale. `TITLE_BAR_HEIGHT` is the framework's caption height, so
+a custom title bar and the window controls the framework paints stay on one
+line. `ROW_HEIGHT`, `RADIUS_CONTROL`, `RADIUS_SURFACE`, `FOCUS_RING` and
+`SHADOW` describe the shared desktop rhythm; layout metrics stay in the
+application.
 
 The window `rem` base comes from the Windows UI font and the system "Make text
 bigger" scale (`UISettings::TextScaleFactor`), plus one logical pixel: the
@@ -134,12 +136,17 @@ links and selection are derived from `Background`/`Foreground` and the accent
 ramp instead.
 
 Windows reports its dark-mode `Background` as pure black, which is not a usable
-window surface. The crate pins the dark file canvas to Explorer's `#191919`
-instead of deriving it from the reported window, so applications that paint the
-file list with `background`/`window` get the same backing as Explorer. The
-chrome, sidebar, tab bar and status bar step up to `#202020`; panels use
-`#2C2C2C` and controls `#2E2E2E`. The active title bar is a separate role:
-`#0A0A0A` in dark mode and white in light mode, exactly as Explorer paints it.
+window surface. `normalize_window` raises the shell window to Explorer's
+`#202020`; the file canvas is a separate, darker `content` role (`#191919`).
+Applications paint the file list with `content`, not `background`/`window`:
+the window stays the shell surface, so a Settings-like page and a file manager
+share one ladder instead of both looking like the file canvas. The chrome,
+sidebar, tab bar and status bar use `#202020`; panels use `#262626`, controls
+`#2A2A2A`, borders `#333333`, and the neutral dark selection `#2D2D2D` as
+Explorer paints it. Text fields are recessed: their border is `#101010`, which
+the framework composites into a `#1F1F1F` well on the panel instead of a light
+gray block. The active title bar is a separate role: `#0A0A0A` in dark mode and
+white in light mode, exactly as Explorer paints it.
 Light mode keeps a white file canvas (`content`) with `#F3F3F3` chrome. Controls,
 rows and borders are distinct steps rather than one shared hover colour.
 
@@ -157,6 +164,16 @@ watches `WM_NCACTIVATE`/`WM_ACTIVATE` on each styled window: the active caption
 is the family `title_bar` (`#0A0A0A` dark, white light), the inactive one steps
 back to `chrome` (`#202020` dark, `#F3F3F3` light) with muted title text, which
 keeps the Explorer active/inactive cue.
+
+A window that hides the native caption and draws its own title bar takes the
+same roles from `roles::title_bar_look(palette, active)`: the active bar fills
+with `title_bar`, the inactive one steps back to `chrome`, and the title text
+falls back to `text_muted`. The checker is the first user of that path
+(`cargo run --example theme_check`): `TitleBar::window_options()` owns dragging
+and double-click, the band is the framework `TITLE_BAR_HEIGHT` high, the app
+mark and the flat application menu sit on the left, and the subject is centered
+in the space between the menu and the window controls. The native DWM path
+above stays for windows that have not moved to the custom bar yet.
 
 `apply` maps every role Windows reports: window, chrome, panels, controls,
 borders, muted text, selection, links and the accent. Legacy element roles are
@@ -177,9 +194,11 @@ the exact palette installed by `apply`:
 ```rust
 let palette = gpui_kit_theme::active_palette(cx);
 let selected = gpui_kit_theme::roles::selection_background(&palette);
+let caption = gpui_kit_theme::roles::title_bar_look(&palette, window.is_window_active());
 ```
 
-`roles.rs` is the single owner of the row hierarchy. An application passes a
+`roles.rs` is the single owner of the row hierarchy and of the caption's
+active/inactive pair. An application passes a
 `RowLook` with independent `cursor`, `marked`, `hover` and `active` flags; it
 never assembles row fills from palette fields:
 
@@ -236,6 +255,32 @@ let _subscription = gpui_kit_theme::watch(
 Keep the returned `Subscription` alive. The watcher is opt-in rather than part
 of `apply`: an application that owns its own type scale must apply it after each
 family update, and two automatic watchers would race.
+
+## Visual checker
+
+```text
+cargo run -p gpui-kit-theme --example theme_check
+```
+
+The checker opens a window with the same install path the applications use:
+`apply` with `Overrides::default()`. It starts on `System`, so the surfaces,
+text and accent come from Windows; `Light` and `Dark` force the family document
+for the other half and keep the system accent. There are no per-application
+palettes in it, by design: the point is to see the one family theme before an
+application is allowed to touch it.
+
+Pages show the shapes the family actually uses: two file panes with the five row
+states, a comparison table with an inline diff, an archive tree with a property
+sheet, a component catalog, the resolved palette with the eight color checks, and
+the `Анимации` catalog. The footer always shows the requested and rendered mode,
+the accent, the body/row sizes, and the number of passing checks.
+
+The animation page holds 100 numbered cards (`001`–`100`): entrances, menus,
+dialogs, lists, controls, text, data, and deliberately silly effects. A click
+replays a one-shot (`↻`), opens or closes a layered demo (`▸`), or starts and
+stops an ambient loop (`⏯`). Numbers are stable, so a report can say "element 69"
+or "element 22 does not work". Every animation reads the active palette and
+respects the light/dark switch; there are no hard-coded animation colors.
 
 ## Color checks
 

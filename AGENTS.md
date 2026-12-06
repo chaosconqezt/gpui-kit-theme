@@ -31,8 +31,9 @@
   showcase’ах приложений, а не хардкодится во вьюхах. Body — системный
   UI-размер плюс 1 логический px (`BODY_TEXT_BOOST`), чтобы интерфейс не
   читался мельче Explorer; всё в `rem` следует за ним.
-- **Версия:** `gpui-kit = "0.11.0"` (`default-features = false`,
-  `features = ["component"]`). Отдельно `gpui` не подключать.
+- **Версия:** `gpui-kit = "0.12.0"` (`default-features = false`,
+  `features = ["component", "gpui-pre"]`). `gpui-pre` даёт ре-экспорт `gpui`;
+  отдельно `gpui` не подключать.
 - **Сборка семьи:** toolchain — системный `rustup` stable, минимальная версия
   закреплена через `rust-version = "1.100.1"`. Dev: `opt-level = 0`,
   `debug = "line-tables-only"`, зависимости `opt-level = 3` и `debug = false`.

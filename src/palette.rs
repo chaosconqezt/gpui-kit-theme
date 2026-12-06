@@ -12,8 +12,8 @@ use gpui_kit::{Hsla, rgb};
 use serde::{Deserialize, Serialize};
 
 use crate::color::{
-    dark_canvas, explorer_surfaces, mix_towards, muted_text, parse_hex, text_on, text_on_preferred,
-    title_bar_color, to_hex, with_lightness,
+    dark_canvas, explorer_surfaces, field_border, mix_towards, muted_text, parse_hex, text_on,
+    text_on_preferred, title_bar_color, to_hex, with_lightness,
 };
 use crate::overrides::{AccentSource, Overrides};
 use crate::system::{HighContrastColors, SystemLook};
@@ -118,6 +118,7 @@ impl ThemeConfig {
             row_selected_text: text,
             framework_selection: None,
             border: parse_hex(&self.border)?,
+            input: parse_hex(&self.border)?,
             text,
             text_muted: parse_hex(&self.text_muted)?,
             text_on_accent: parse_hex(&self.text_on_accent)?,
@@ -221,6 +222,7 @@ fn apply_overrides(
         palette.set_accent(accent, None, None);
     }
 
+    palette.input = field_border(palette.content, palette.border, mode.is_dark());
     Ok(())
 }
 
@@ -294,6 +296,9 @@ pub struct Palette {
     /// foreground over it: solid in dark mode, a tint in light mode.
     pub framework_selection: Option<Hsla>,
     pub border: Hsla,
+    /// Text-field border and well. Dark mode is darker than the card so the
+    /// field reads as an inset; light mode shares the ordinary border.
+    pub input: Hsla,
     pub text: Hsla,
     pub text_muted: Hsla,
     pub text_on_accent: Hsla,
@@ -358,6 +363,7 @@ impl Palette {
             row_selected_text: text_on_preferred(colors.table_active, colors.foreground),
             framework_selection: None,
             border: colors.border,
+            input: colors.input,
             text: colors.foreground,
             text_muted: colors.muted_foreground,
             text_on_accent: colors.primary_foreground,
@@ -454,8 +460,11 @@ impl Palette {
         } else if let (Some(background), Some(foreground)) = (look.background, look.foreground) {
             let dark = mode.is_dark();
             let direction = if dark { 1.0 } else { -1.0 };
-            let window = if dark { dark_canvas() } else { background };
-            let surfaces = explorer_surfaces(window, dark);
+            // `look.background` is already normalized to the shell surface
+            // (`#202020` in dark mode); the file canvas is a separate role.
+            let window = background;
+            let canvas = if dark { dark_canvas() } else { window };
+            let surfaces = explorer_surfaces(canvas, dark);
             palette.window = window;
             palette.content = surfaces.content;
             palette.chrome = surfaces.chrome;
@@ -513,6 +522,7 @@ impl Palette {
             row_selected_text: colors.highlight_text,
             framework_selection: Some(colors.highlight),
             border: colors.border,
+            input: colors.border,
             text: colors.text,
             text_muted: colors.muted,
             text_on_accent: colors.highlight_text,
@@ -557,7 +567,7 @@ impl Palette {
         palette.background = self.window;
         palette.foreground = self.text;
         palette.border = self.border;
-        palette.input = self.border;
+        palette.input = self.input;
         // A translucent window-coloured scrim darkens a dark UI and would
         // wash out a light one; light overlays use an ink scrim instead.
         palette.overlay = if dark {
@@ -573,9 +583,16 @@ impl Palette {
 
         palette.popover = self.panel;
         palette.popover_foreground = self.text;
-        palette.group_box = self.panel;
+        // Grouped panels and accordions sit one small step darker than plain
+        // `panel` in dark mode; light mode keeps the `panel` step.
+        let grouped_panel = if dark {
+            with_lightness(self.panel, -0.02)
+        } else {
+            self.panel
+        };
+        palette.group_box = grouped_panel;
         palette.group_box_foreground = self.text;
-        palette.accordion = self.panel;
+        palette.accordion = grouped_panel;
 
         palette.secondary = self.control;
         palette.secondary_foreground = self.text;
@@ -899,10 +916,12 @@ mod tests {
         assert_eq!(palette.text, colors.text);
         assert_eq!(palette.accent, colors.highlight);
         assert_eq!(palette.text_on_accent, colors.highlight_text);
+        assert_eq!(palette.input, colors.border);
 
         let theme = palette.to_theme_color(ThemeMode::Dark);
         assert_eq!(theme.background, colors.window);
         assert_eq!(theme.foreground, colors.text);
+        assert_eq!(theme.input, colors.border);
         assert_eq!(theme.primary, colors.highlight);
         assert_eq!(theme.primary_foreground, colors.highlight_text);
     }
@@ -980,6 +999,42 @@ mod tests {
         assert_eq!(theme.selection, colors.framework_selection);
         assert_eq!(theme.link, colors.link);
         assert_eq!(theme.list_highlight_foreground, colors.link);
+    }
+
+    #[test]
+    fn dark_system_fallback_separates_window_and_canvas() {
+        let look = SystemLook {
+            font_family: None,
+            rem_size: 13.7,
+            text_scale: 1.0,
+            accent: None,
+            accent_hover: None,
+            accent_pressed: None,
+            accent_light2: None,
+            accent_dark2: None,
+            background: Some(parse_hex("#202020").expect("background")),
+            foreground: Some(parse_hex("#FFFFFF").expect("foreground")),
+            colors: None,
+            high_contrast: false,
+            high_contrast_colors: None,
+        };
+        let document = ThemeConfig::embedded().expect("dark document");
+        let palette =
+            Palette::from_system(&look, ThemeMode::Dark, &document, &Overrides::default())
+                .expect("dark system palette");
+
+        assert_eq!(to_hex(palette.window), "#202020");
+        assert_eq!(to_hex(palette.content), "#191919");
+        assert_eq!(to_hex(palette.panel), "#262626");
+        assert_eq!(to_hex(palette.input), "#101010");
+        assert_eq!(
+            to_hex(palette.to_theme_color(ThemeMode::Dark).input),
+            "#101010"
+        );
+        assert_eq!(to_hex(palette.row_selected), "#2D2D2D");
+        assert!(palette.panel.l > palette.window.l);
+        assert!(palette.border.l > palette.panel.l);
+        assert!(palette.input.l < palette.panel.l);
     }
 
     #[test]

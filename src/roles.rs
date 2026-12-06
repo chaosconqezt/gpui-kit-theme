@@ -67,6 +67,40 @@ impl RowLook {
     }
 }
 
+/// The two activation states of the custom family title bar.
+///
+/// Active windows paint [`Palette::title_bar`], inactive windows step back to
+/// [`Palette::chrome`] and mute the caption text — the same Explorer cue the
+/// native caption already follows. Both states are resolved here so a custom
+/// title bar and the Win32 caption cannot drift apart.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct TitleBarLook {
+    /// Fill of the whole caption.
+    pub background: Hsla,
+    /// The window title and the app name.
+    pub foreground: Hsla,
+    /// The separator and the secondary caption text.
+    pub muted: Hsla,
+}
+
+/// Resolves the title bar colors for one activation state.
+pub fn title_bar_look(palette: &Palette, active: bool) -> TitleBarLook {
+    if active {
+        TitleBarLook {
+            background: palette.title_bar,
+            foreground: text_on_preferred(palette.title_bar, palette.text),
+            muted: text_on_preferred(palette.title_bar, palette.text_muted),
+        }
+    } else {
+        TitleBarLook {
+            background: palette.chrome,
+            foreground: palette.text_muted,
+            muted: palette.text_muted,
+        }
+    }
+}
+
 /// Background of the row under the cursor: the system accent, as it is.
 ///
 /// `active` is ignored on purpose: an inactive pane keeps the same cursor so

@@ -99,8 +99,10 @@ fn light_background_override_derives_a_light_surface_ladder() {
 
     assert!((palette.window.l - light.l).abs() < f32::EPSILON);
     assert!(palette.content.l > palette.window.l);
-    assert!(palette.panel.l > palette.window.l);
-    assert!(palette.border.l < palette.panel.l);
+    assert!(palette.chrome.l <= palette.window.l);
+    assert!(palette.panel.l < palette.chrome.l);
+    assert!(palette.control.l < palette.panel.l);
+    assert!(palette.border.l < palette.control.l);
 }
 
 #[test]
@@ -222,6 +224,7 @@ fn palette_reads_back_the_theme_roles() {
         palette.row_selected_text.to_hex()
     );
     assert_eq!(read.control.to_hex(), palette.control.to_hex());
+    assert_eq!(read.input.to_hex(), palette.input.to_hex());
     assert_eq!(read.folder.to_hex(), palette.folder.to_hex());
 }
 
@@ -245,6 +248,7 @@ fn registered_framework_theme_keeps_family_colors_and_name() {
     assert_eq!(theme.foreground.to_hex(), palette.text.to_hex());
     assert_eq!(theme.primary.to_hex(), palette.accent.to_hex());
     assert_eq!(theme.border.to_hex(), palette.border.to_hex());
+    assert_eq!(theme.input.to_hex(), palette.input.to_hex());
     assert_eq!(theme.title_bar.to_hex(), "#0A0A0A");
     // The framework's default background must not survive the registration.
     assert_ne!(

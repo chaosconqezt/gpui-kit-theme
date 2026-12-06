@@ -2064,7 +2064,7 @@ dependencies = [
 
 [[package]]
 name = "gpui-kit-theme"
-version = "0.7.0"
+version = "0.0.1"
 dependencies = [
  "gpui-kit",
  "raw-window-handle",
