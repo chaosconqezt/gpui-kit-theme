@@ -6,10 +6,10 @@ use gpui_kit::component::highlighter::HighlightThemeStyle;
 use gpui_kit::component::theme::{
     ActiveTheme as _, Theme, ThemeConfig as FrameworkThemeConfig, ThemeMode, ThemeRegistry,
 };
-use gpui_kit::{App, Global, Subscription, Window};
+use gpui_kit::{App, Global, Hsla, Subscription, Window, rgb};
 
 use crate::overrides::{AccentSource, ColorSource, Overrides};
-use crate::palette::{Palette, ThemeConfig, ThemeDocuments};
+use crate::palette::{Palette, Radii, ThemeConfig, ThemeDocuments};
 use crate::preferences::ThemePreference;
 use crate::system::{self, SystemLook};
 use crate::tokens;
@@ -89,28 +89,52 @@ pub fn apply(
         })
         .unwrap_or_else(|| appearance.into());
     let mode = match preference {
-        ThemePreference::System => system_mode,
+        ThemePreference::System | ThemePreference::Gray => system_mode,
         ThemePreference::Light => ThemeMode::Light,
         ThemePreference::Dark => ThemeMode::Dark,
     };
+    // The gray theme takes no system surfaces, only the system accent, so its
+    // neutral ladder looks the same whatever Windows reports for the window.
+    let gray_overrides = Overrides {
+        color_source: ColorSource::Family,
+        ..*overrides
+    };
+    let overrides = if preference == ThemePreference::Gray {
+        &gray_overrides
+    } else {
+        overrides
+    };
+    let (dark_document, light_document) = documents.pair(preference);
     // Resolve both documents before switching the mode: a malformed document
     // must not leave the window on the framework's default theme.
     let dark_palette = palette_for(
         ThemeMode::Dark,
         system_mode,
-        &documents.dark,
+        dark_document,
         overrides,
         &look,
     )?;
     let light_palette = palette_for(
         ThemeMode::Light,
         system_mode,
-        &documents.light,
+        light_document,
         overrides,
         &look,
     )?;
-    let dark = framework_config("Family Dark", ThemeMode::Dark, &dark_palette, &look)?;
-    let light = framework_config("Family Light", ThemeMode::Light, &light_palette, &look)?;
+    let dark = framework_config(
+        "Family Dark",
+        ThemeMode::Dark,
+        &dark_palette,
+        &look,
+        &documents.radii,
+    )?;
+    let light = framework_config(
+        "Family Light",
+        ThemeMode::Light,
+        &light_palette,
+        &look,
+        &documents.radii,
+    )?;
     let (active, resolved, colors) = if mode.is_dark() {
         (
             dark.clone(),
@@ -180,7 +204,7 @@ pub fn watch(
     _cx: &mut App,
 ) -> Subscription {
     window.observe_window_appearance(move |window, cx| {
-        if preference == ThemePreference::System {
+        if preference.follows_system() {
             // Both documents are embedded and validated by the caller, so a
             // failure here is only a locked-in theme, not a reason to crash.
             let _ = apply(preference, &documents, &overrides, Some(window), cx);
@@ -203,17 +227,27 @@ fn palette_for(
         return Ok(Palette::from_high_contrast(colors));
     }
 
-    let use_system = overrides.color_source == ColorSource::System
-        && mode == system_mode
+    let from_os = overrides.color_source == ColorSource::System
         && look.background.is_some()
         && look.foreground.is_some();
-    let mut palette = if use_system {
-        Palette::from_system(look, mode, document, overrides)?
+    // The OS reports surfaces only for its own mode. A forced other mode gets the
+    // standard Windows colors of that mode, so it is built the same way.
+    let matches_os = mode == system_mode;
+    let mut palette = if from_os {
+        let source = if matches_os {
+            look.clone()
+        } else {
+            standard_look(look, mode)
+        };
+        Palette::from_system(&source, mode, document, overrides)?
     } else {
         document.resolve(mode, overrides)?
     };
 
-    if !use_system
+    // The live OS palette already carries its own accent; everything else takes
+    // the system accent here when the request asks for it.
+    let live_os = from_os && matches_os;
+    if !live_os
         && overrides.accent.is_none()
         && overrides.accent_source == AccentSource::System
         && let Some(accent) = look.accent
@@ -231,12 +265,29 @@ fn palette_for(
     Ok(palette)
 }
 
+/// The system look of a mode the OS is not currently in: the standard Windows
+/// window and text colors of that mode, the accent and everything else as reported.
+fn standard_look(look: &SystemLook, mode: ThemeMode) -> SystemLook {
+    let (background, foreground) = if mode.is_dark() {
+        (rgb(0x20_20_20), rgb(0xFF_FF_FF))
+    } else {
+        (rgb(0xFF_FF_FF), rgb(0x00_00_00))
+    };
+    SystemLook {
+        background: Some(Hsla::from(background)),
+        foreground: Some(Hsla::from(foreground)),
+        colors: None,
+        ..look.clone()
+    }
+}
+
 /// Builds the framework theme file that `Theme::change` reloads.
 fn framework_config(
     name: &str,
     mode: ThemeMode,
     palette: &Palette,
     look: &SystemLook,
+    radii: &Radii,
 ) -> Result<Rc<FrameworkThemeConfig>, String> {
     let colors = palette.to_theme_color(mode);
     let mut config = FrameworkThemeConfig::default();
@@ -245,8 +296,9 @@ fn framework_config(
     config.colors = palette.to_theme_config_colors(mode)?;
     config.font_size = Some(look.rem_size);
     config.font_family = look.font_family.clone().map(Into::into);
-    config.radius = Some(tokens::RADIUS_CONTROL as usize);
-    config.radius_lg = Some(tokens::RADIUS_SURFACE as usize);
+    config.radius = Some(radii.control as usize);
+    config.radius_lg = Some(radii.surface as usize);
+    config.window_radius = Some(radii.window as usize);
     config.shadow = Some(tokens::SHADOW);
 
     // Editors and text areas paint their own surface from the highlight theme;
@@ -282,6 +334,27 @@ mod tests {
             high_contrast: false,
             high_contrast_colors: None,
         }
+    }
+
+    #[test]
+    fn framework_config_mirrors_the_window_radius_token() {
+        let document = ThemeConfig::embedded_light().expect("light document");
+        let look = system_look();
+        let palette = palette_for(
+            ThemeMode::Light,
+            ThemeMode::Light,
+            &document,
+            &Overrides::default(),
+            &look,
+        )
+        .expect("family palette");
+        let config = framework_config("test", ThemeMode::Light, &palette, &look, &Radii::default())
+            .expect("framework config");
+        assert_eq!(
+            config.window_radius,
+            Some(crate::tokens::RADIUS_WINDOW as usize),
+            "the OS clips window corners by this radius; the theme must mirror it"
+        );
     }
 
     #[test]
@@ -329,5 +402,51 @@ mod tests {
 
         assert_ne!(palette.window, look.background.unwrap());
         assert_eq!(palette.accent, parse_hex(&document.accent).expect("accent"));
+    }
+}
+
+#[cfg(test)]
+mod forced_mode_tests {
+    use super::*;
+
+    /// A look as the OS reports it while in dark mode: surfaces and text only.
+    fn dark_os_look() -> SystemLook {
+        let mut look = system::look();
+        look.background = Some(Hsla::from(rgb(0x20_20_20)));
+        look.foreground = Some(Hsla::from(rgb(0xFF_FF_FF)));
+        look.colors = None;
+        look
+    }
+
+    #[test]
+    fn forced_light_on_dark_os_uses_the_standard_light_window_not_the_family_document() {
+        let documents = ThemeDocuments::embedded().expect("embedded");
+        let palette = palette_for(
+            ThemeMode::Light,
+            ThemeMode::Dark,
+            &documents.light,
+            &Overrides::default(),
+            &dark_os_look(),
+        )
+        .expect("palette");
+        assert_eq!(palette.window, Hsla::from(rgb(0xFF_FF_FF)));
+        assert!(palette.text.l < 0.5, "text is the standard dark ink");
+    }
+
+    #[test]
+    fn forced_dark_on_light_os_uses_the_standard_dark_window() {
+        let documents = ThemeDocuments::embedded().expect("embedded");
+        let mut look = dark_os_look();
+        look.background = Some(Hsla::from(rgb(0xFF_FF_FF)));
+        look.foreground = Some(Hsla::from(rgb(0x00_00_00)));
+        let palette = palette_for(
+            ThemeMode::Dark,
+            ThemeMode::Light,
+            &documents.dark,
+            &Overrides::default(),
+            &look,
+        )
+        .expect("palette");
+        assert_eq!(palette.window, Hsla::from(rgb(0x20_20_20)));
     }
 }

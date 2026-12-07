@@ -6,14 +6,15 @@
 //! it recognizable through [`Overrides`].
 
 use std::path::Path;
+use std::sync::OnceLock;
 
 use gpui_kit::component::theme::{Colorize as _, ThemeColor, ThemeConfigColors, ThemeMode};
 use gpui_kit::{Hsla, rgb};
 use serde::{Deserialize, Serialize};
 
 use crate::color::{
-    dark_canvas, explorer_surfaces, field_border, mix_towards, muted_text, parse_hex, text_on,
-    text_on_preferred, title_bar_color, to_hex, with_lightness,
+    dark_canvas, explorer_surfaces, field_border, mix_towards, muted_text, parse_hex,
+    readable_tone, text_on, text_on_preferred, title_bar_color, to_hex, with_lightness,
 };
 use crate::overrides::{AccentSource, Overrides};
 use crate::system::{HighContrastColors, SystemLook};
@@ -21,6 +22,32 @@ use crate::system::{HighContrastColors, SystemLook};
 /// A dark window override must stay dark: the family text and border roles
 /// assume a dark surface.
 const MAX_BACKGROUND_LIGHTNESS: f32 = 0.35;
+
+/// Lowest contrast a link or highlighted list text may have on the window.
+const MIN_LINK_CONTRAST: f32 = 4.5;
+
+/// Lightness step from the accent to its pressed tone, in both modes.
+pub(crate) const PRESSED_ACCENT_STEP: f32 = -0.12;
+
+/// The family mark tone of one mode, parsed once from the embedded documents
+/// (`(light, dark)`). The mark is not a framework role, so it is read here.
+fn embedded_mark(dark: bool) -> Hsla {
+    static MARKS: OnceLock<(Hsla, Hsla)> = OnceLock::new();
+    let fallback = Hsla::from(rgb(0x00_B8_CC));
+    let (light, dark_mark) = MARKS.get_or_init(|| {
+        let tone = |document: Result<ThemeConfig, String>| {
+            document
+                .ok()
+                .and_then(|document| parse_hex(&document.mark).ok())
+                .unwrap_or(fallback)
+        };
+        (
+            tone(ThemeConfig::embedded_light()),
+            tone(ThemeConfig::embedded()),
+        )
+    });
+    if dark { *dark_mark } else { *light }
+}
 
 /// A light window override must stay light, for the mirrored reason.
 const MIN_BACKGROUND_LIGHTNESS: f32 = 0.65;
@@ -237,40 +264,81 @@ fn seed_document(path: &Path, document: &str) -> std::io::Result<()> {
     std::fs::write(path, document.as_bytes())
 }
 
-/// The dark and light halves of the family theme.
+/// Corner radii the framework uses for controls, surfaces and windows.
 ///
-/// A product that owns its dark document pairs it with the embedded light one
-/// through [`ThemeDocuments::from_dark`].
+/// The defaults are the family tokens; a custom overlay may replace them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct Radii {
+    pub control: f32,
+    pub surface: f32,
+    pub window: f32,
+}
+
+impl Default for Radii {
+    fn default() -> Self {
+        Self {
+            control: crate::tokens::RADIUS_CONTROL,
+            surface: crate::tokens::RADIUS_SURFACE,
+            window: crate::tokens::RADIUS_WINDOW,
+        }
+    }
+}
+
+/// The family documents: a dark and a light pair for each theme (family and
+/// gray), plus the radii every theme shares.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct ThemeDocuments {
     pub dark: ThemeConfig,
     pub light: ThemeConfig,
+    /// The gray theme's pair, derived from the family documents by [`crate::gray`].
+    pub gray_dark: ThemeConfig,
+    pub gray_light: ThemeConfig,
+    pub radii: Radii,
 }
 
 impl ThemeDocuments {
-    /// Parses both family documents compiled into the binary.
+    /// Parses every family document compiled into the binary.
     pub fn embedded() -> Result<Self, String> {
+        let dark = ThemeConfig::embedded()?;
+        let light = ThemeConfig::embedded_light()?;
         Ok(Self {
-            dark: ThemeConfig::embedded()?,
-            light: ThemeConfig::embedded_light()?,
+            dark: dark.clone(),
+            light: light.clone(),
+            gray_dark: crate::gray::gray_config(&dark, true, crate::gray::GRAY_SHADE),
+            gray_light: crate::gray::gray_config(&light, false, crate::gray::GRAY_SHADE),
+            radii: Radii::default(),
         })
     }
 
-    /// Parses one dark and one light document.
+    /// Parses one dark and one light family document; the gray pair follows them.
     pub fn parse(dark: &str, light: &str) -> Result<Self, String> {
-        Ok(Self {
-            dark: ThemeConfig::parse(dark)?,
-            light: ThemeConfig::parse(light)?,
-        })
+        Self::from_pair(ThemeConfig::parse(dark)?, ThemeConfig::parse(light)?)
     }
 
     /// Pairs a product dark document with the embedded light one.
     pub fn from_dark(dark: ThemeConfig) -> Result<Self, String> {
+        Self::from_pair(dark, ThemeConfig::embedded_light()?)
+    }
+
+    fn from_pair(dark: ThemeConfig, light: ThemeConfig) -> Result<Self, String> {
         Ok(Self {
+            gray_dark: crate::gray::gray_config(&dark, true, crate::gray::GRAY_SHADE),
+            gray_light: crate::gray::gray_config(&light, false, crate::gray::GRAY_SHADE),
             dark,
-            light: ThemeConfig::embedded_light()?,
+            light,
+            radii: Radii::default(),
         })
+    }
+
+    /// The dark and light documents the preference paints with.
+    pub(crate) fn pair(&self, preference: crate::ThemePreference) -> (&ThemeConfig, &ThemeConfig) {
+        if preference == crate::ThemePreference::Gray {
+            (&self.gray_dark, &self.gray_light)
+        } else {
+            (&self.dark, &self.light)
+        }
     }
 }
 
@@ -340,14 +408,7 @@ impl Palette {
         // `ThemeColor` has no mark role. Recover the family document's second
         // tone for the current mode instead of silently borrowing the accent.
         let dark = colors.background.l < 0.5;
-        let mark = if dark {
-            ThemeConfig::embedded()
-        } else {
-            ThemeConfig::embedded_light()
-        }
-        .ok()
-        .and_then(|document| parse_hex(&document.mark).ok())
-        .unwrap_or_else(|| Hsla::from(rgb(0x00_B8_CC)));
+        let mark = embedded_mark(dark);
 
         Self {
             window: colors.background,
@@ -393,7 +454,10 @@ impl Palette {
         let dark = self.window.l < 0.5;
         let direction = if dark { 1.0 } else { -1.0 };
         self.set_accent_only(accent, hover, pressed);
-        self.link = accent;
+        // Links and highlighted list text must read on the window whatever the
+        // accent is; a dark accent on a dark window (or a light one on a light
+        // window) is stepped towards the readable side of its own hue.
+        self.link = readable_tone(accent, self.window, MIN_LINK_CONTRAST);
         self.link_hover = hover.unwrap_or_else(|| with_lightness(self.link, 0.1 * direction));
         if self.framework_selection.is_some() {
             if dark {
@@ -554,9 +618,11 @@ impl Palette {
         let hover = self
             .accent_hover
             .unwrap_or_else(|| with_lightness(self.accent, 0.08 * direction));
+        // One pressed rule in both modes: the accent steps darker, the same
+        // direction as the system's `AccentDark` ramp.
         let pressed = self
             .accent_pressed
-            .unwrap_or_else(|| with_lightness(self.accent, 0.12 * direction));
+            .unwrap_or_else(|| with_lightness(self.accent, PRESSED_ACCENT_STEP));
         let framework_selection = self.framework_selection.unwrap_or(self.row_selected);
 
         let mut palette = if dark {
@@ -571,7 +637,9 @@ impl Palette {
         // A translucent window-coloured scrim darkens a dark UI and would
         // wash out a light one; light overlays use an ink scrim instead.
         palette.overlay = if dark {
-            self.window.opacity(0.72)
+            // A black scrim darkens the dark backing under a modal; a
+            // window-coloured one would lighten it.
+            Hsla::from(rgb(0x00_00_00)).opacity(0.5)
         } else {
             self.text.opacity(0.32)
         };
@@ -897,6 +965,7 @@ impl Palette {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::color::contrast_ratio;
     use crate::system::SystemColors;
 
     #[test]
@@ -1044,7 +1113,8 @@ mod tests {
         let mut palette = config
             .resolve(ThemeMode::Light, &Overrides::default().with_accent(red))
             .expect("accent override");
-        assert_eq!(palette.link, red);
+        assert!(contrast_ratio(palette.link, palette.window) >= 4.5);
+        assert!((palette.link.h - red.h).abs() < 1e-3);
         assert_ne!(palette.row_selected, palette.window);
 
         // The system palette marks a framework selection, so a light accent
@@ -1052,13 +1122,17 @@ mod tests {
         palette.framework_selection = Some(palette.row_selected);
         palette.set_accent(red, None, None);
         assert_eq!(palette.row_selected, red);
-        assert_eq!(palette.link, red);
+        // Links must read on the window: the red is stepped darker only as far
+        // as AA requires, keeping its hue.
+        assert!(contrast_ratio(palette.link, palette.window) >= 4.5);
+        assert!((palette.link.h - red.h).abs() < 1e-3);
 
         let dark = ThemeConfig::embedded().expect("dark document");
         let dark = dark
             .resolve(ThemeMode::Dark, &Overrides::default().with_accent(red))
             .expect("accent override");
-        assert_eq!(dark.link, red);
+        assert!(contrast_ratio(dark.link, dark.window) >= 4.5);
+        assert!((dark.link.h - red.h).abs() < 1e-3);
     }
 
     #[test]
@@ -1097,5 +1171,49 @@ mod tests {
         assert_ne!(theme.button_active, palette.control);
         assert_ne!(theme.secondary_active, palette.control);
         assert!(theme.button_active.l > palette.control_hover.l);
+    }
+
+    #[test]
+    fn dark_accent_on_dark_window_keeps_links_readable() {
+        let navy = parse_hex("#1E3A8A").unwrap();
+        let mut palette = ThemeConfig::embedded()
+            .expect("dark document")
+            .resolve(ThemeMode::Dark, &Overrides::default())
+            .expect("dark palette");
+        palette.set_accent(navy, None, None);
+        assert!(contrast_ratio(palette.link, palette.window) >= 4.5);
+        assert!((palette.link.h - navy.h).abs() < 1e-3);
+        assert_eq!(palette.accent, navy, "the accent itself is not changed");
+    }
+
+    #[test]
+    fn dark_overlay_darkens_the_backing() {
+        let palette = ThemeConfig::embedded()
+            .expect("dark document")
+            .resolve(ThemeMode::Dark, &Overrides::default())
+            .expect("dark palette");
+        let overlay = palette.to_theme_color(ThemeMode::Dark).overlay;
+        assert!(overlay.a > 0.0);
+        assert!(overlay.l < 0.01, "scrim is black, not window-coloured");
+    }
+
+    #[test]
+    fn pressed_accent_darkens_in_both_modes() {
+        let accent = parse_hex("#2563EB").unwrap();
+        for mode in [ThemeMode::Dark, ThemeMode::Light] {
+            let document = if mode.is_dark() {
+                ThemeConfig::embedded()
+            } else {
+                ThemeConfig::embedded_light()
+            };
+            let mut palette = document
+                .expect("family document")
+                .resolve(mode, &Overrides::default())
+                .expect("palette");
+            palette.accent_pressed = None;
+            palette.accent = accent;
+            let pressed = palette.to_theme_color(mode).primary_active;
+            assert!(pressed.l < accent.l, "{mode:?}: pressed must be darker");
+        }
     }
 }

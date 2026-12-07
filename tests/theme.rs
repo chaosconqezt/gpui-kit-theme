@@ -179,7 +179,7 @@ fn panel_and_control_overrides_replace_their_surfaces() {
 
 #[test]
 fn alpha_in_hex_is_preserved() {
-    let text = include_str!("../themes/family-dark.json").replace("#DDB27C", "#DDB27C80");
+    let text = include_str!("../themes/family-dark.json").replace("#7FA8D9", "#7FA8D980");
     let config = ThemeConfig::parse(&text).expect("valid JSON");
     let palette = config
         .resolve(ThemeMode::Dark, &Overrides::default())
@@ -190,7 +190,7 @@ fn alpha_in_hex_is_preserved() {
 
 #[test]
 fn invalid_colour_is_reported() {
-    let broken = include_str!("../themes/family-dark.json").replace("#DDB27C", "gold");
+    let broken = include_str!("../themes/family-dark.json").replace("#7FA8D9", "gold");
     let config = ThemeConfig::parse(&broken).expect("valid JSON");
     let error = config
         .resolve(ThemeMode::Dark, &Overrides::default())

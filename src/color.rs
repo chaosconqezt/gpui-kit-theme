@@ -60,6 +60,25 @@ pub(crate) fn with_lightness(color: Hsla, delta: f32) -> Hsla {
     }
 }
 
+/// Returns `tone` unchanged when it reaches `min_contrast` on `surface`;
+/// otherwise steps its lightness towards the readable side (lighter on a dark
+/// surface, darker on a light one) until it does. Hue is kept.
+pub(crate) fn readable_tone(tone: Hsla, surface: Hsla, min_contrast: f32) -> Hsla {
+    let delta = if surface.l < 0.5 { 0.01 } else { -0.01 };
+    let mut current = tone;
+    for _ in 0..100 {
+        if contrast_ratio(current, surface) >= min_contrast {
+            break;
+        }
+        let next = with_lightness(current, delta);
+        if (next.l - current.l).abs() < f32::EPSILON {
+            break;
+        }
+        current = next;
+    }
+    current
+}
+
 /// Shortest distance between two hues in degrees, ignoring direction.
 pub fn hue_distance(a: Hsla, b: Hsla) -> f32 {
     let delta = ((a.h - b.h) * 360.0).abs() % 360.0;

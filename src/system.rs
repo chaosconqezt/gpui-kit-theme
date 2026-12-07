@@ -216,6 +216,7 @@ mod platform {
         contrast_ratio, dark_canvas, explorer_surfaces, mix_towards, muted_text, text_on,
         text_on_preferred, title_bar_color, with_lightness,
     };
+    use crate::palette::PRESSED_ACCENT_STEP;
     use crate::roles::title_bar_look;
 
     use super::{
@@ -380,12 +381,14 @@ mod platform {
         } else {
             dark1.unwrap_or_else(|| with_lightness(accent, -0.08))
         };
+        // Pressed is the darker accent step in both modes, the same rule as the
+        // family fallback in `Palette::to_theme_color`; the ramp is the system's.
         let accent_pressed = if dark {
-            dark1.unwrap_or_else(|| with_lightness(accent, -0.06))
+            dark1.unwrap_or_else(|| with_lightness(accent, PRESSED_ACCENT_STEP))
         } else {
             dark2
                 .or(dark1)
-                .unwrap_or_else(|| with_lightness(accent, -0.14))
+                .unwrap_or_else(|| with_lightness(accent, PRESSED_ACCENT_STEP))
         };
 
         // Links and highlighted list text use the readable end of the accent

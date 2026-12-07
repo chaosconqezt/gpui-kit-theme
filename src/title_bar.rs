@@ -42,6 +42,8 @@ pub fn title_bar(
         .overflow_hidden()
         .child(
             div()
+                .min_w_0()
+                .max_w_full()
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(look.foreground)
                 .whitespace_nowrap()

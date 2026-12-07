@@ -11,6 +11,8 @@
 
 use std::time::Duration;
 
+use gpui_kit::test::TestSupportExt as _;
+
 use gpui_kit::base::{Easing, Presence, Spring, Transition, spring};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, TitleBar, WindowExt as _,
@@ -34,13 +36,15 @@ use gpui_kit::{
     anchored, deferred, div, px, rems, size,
 };
 use gpui_kit_theme::{
-    Overrides, Palette, TextToken as _, ThemePreference, active_palette, apply, checks,
+    Overrides, Palette, TextToken as _, ThemeDocuments, ThemePreference, active_palette, apply,
+    checks,
     color::to_hex,
     embedded_documents,
     roles::{self, RowLook},
     tokens::{
-        FOCUS_RING, MARK_BAR, MARK_SLOT, PANE_UNDERLINE, RADIUS_CONTROL, RADIUS_SURFACE,
-        ROW_HEIGHT, ROW_HEIGHT_REMS, SHADOW, TEXT_REMS,
+        BAND_HEIGHT, BAND_HEIGHT_REMS, FOCUS_RING, MARK_BAR, MARK_SLOT, PANE_HEADER_HEIGHT,
+        PANE_HEADER_HEIGHT_REMS, PANE_UNDERLINE, RADIUS_CONTROL, RADIUS_SURFACE, ROW_HEIGHT,
+        ROW_HEIGHT_REMS, SHADOW, TEXT_REMS,
     },
 };
 
@@ -84,6 +88,7 @@ gpui_kit::actions!(
         ThemeSystem,
         ThemeLight,
         ThemeDark,
+        ThemeGray,
         AboutTheme
     ]
 );
@@ -631,6 +636,8 @@ struct Checker {
     page: Page,
     preference: ThemePreference,
     error: Option<String>,
+    /// Parsed once in `new`; every theme switch re-resolves from these.
+    documents: Result<ThemeDocuments, String>,
     filter: Entity<InputState>,
     archive_path: Entity<InputState>,
     include_same: bool,
@@ -655,7 +662,7 @@ impl Checker {
         let weak = cx.entity().downgrade();
         let appearance = window.observe_window_appearance(move |window, cx| {
             let _ = weak.update(cx, |this, cx| {
-                if this.preference == ThemePreference::System {
+                if this.preference.follows_system() {
                     this.apply_theme(window, cx);
                     cx.notify();
                 }
@@ -676,6 +683,7 @@ impl Checker {
             page: Page::Lists,
             preference: ThemePreference::System,
             error: None,
+            documents: embedded_documents(),
             filter,
             archive_path,
             include_same: true,
@@ -724,7 +732,7 @@ impl Checker {
             2 => menu
                 .menu_with_check(
                     "Как в системе",
-                    preference == ThemePreference::System,
+                    preference.follows_system(),
                     Box::new(ThemeSystem),
                 )
                 .menu_with_check(
@@ -736,6 +744,11 @@ impl Checker {
                     "Тёмная",
                     preference == ThemePreference::Dark,
                     Box::new(ThemeDark),
+                )
+                .menu_with_check(
+                    "Серая",
+                    preference == ThemePreference::Gray,
+                    Box::new(ThemeGray),
                 ),
             _ => menu.menu("О семейной теме", Box::new(AboutTheme)),
         });
@@ -766,22 +779,17 @@ impl Checker {
     }
 
     fn apply_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match embedded_documents() {
-            Ok(documents) => {
-                if let Err(error) = apply(
-                    self.preference,
-                    &documents,
-                    &Overrides::default(),
-                    Some(&*window),
-                    cx,
-                ) {
-                    self.error = Some(error);
-                } else {
-                    self.error = None;
-                }
-            }
-            Err(error) => self.error = Some(error),
-        }
+        self.error = match &self.documents {
+            Ok(documents) => apply(
+                self.preference,
+                documents,
+                &Overrides::default(),
+                Some(&*window),
+                cx,
+            )
+            .err(),
+            Err(error) => Some(error.clone()),
+        };
     }
 
     fn set_preference(
@@ -802,6 +810,7 @@ impl Checker {
             ThemePreference::System => 0,
             ThemePreference::Light => 1,
             ThemePreference::Dark => 2,
+            ThemePreference::Gray => 3,
         }
     }
 
@@ -810,6 +819,7 @@ impl Checker {
             ThemePreference::System => "как в системе",
             ThemePreference::Light => "светлая",
             ThemePreference::Dark => "тёмная",
+            ThemePreference::Gray => "серая",
         }
     }
 
@@ -832,8 +842,10 @@ impl Checker {
             let is_open = self.open_menu == Some(idx);
             let mut item = div()
                 .id(("titlebar-menu", idx))
+                // Registers the row for the headless UI tests; no layout effect.
+                .test_support()
                 .relative()
-                .h(px(24.))
+                .h(ROW_HEIGHT)
                 .px_2()
                 .flex()
                 .items_center()
@@ -889,7 +901,7 @@ impl Checker {
     ) -> impl IntoElement {
         // Одна полоса на всю семью: `gpui-kit-theme` собирает её на
         // `gpui_kit::component::TitleBar`, поэтому перетаскивание, кнопки окна
-        // и цвета не расходятся с приложениями (FM-106).
+        // и цвета не расходятся с приложениями.
         gpui_kit_theme::title_bar::title_bar(
             palette,
             window,
@@ -902,7 +914,7 @@ impl Checker {
     fn page_tabs(&self, palette: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
         h_flex()
             .w_full()
-            .h(px(36.))
+            .h(BAND_HEIGHT)
             .px_2()
             .items_center()
             .gap_2()
@@ -930,13 +942,15 @@ impl Checker {
                         let preference = match *index {
                             1 => ThemePreference::Light,
                             2 => ThemePreference::Dark,
+                            3 => ThemePreference::Gray,
                             _ => ThemePreference::System,
                         };
                         this.set_preference(preference, window, cx);
                     }))
                     .child(Tab::new().label("Система"))
                     .child(Tab::new().label("Светлая"))
-                    .child(Tab::new().label("Тёмная")),
+                    .child(Tab::new().label("Тёмная"))
+                    .child(Tab::new().label("Серая")),
             )
     }
 
@@ -948,7 +962,7 @@ impl Checker {
 
         h_flex()
             .w_full()
-            .h(px(24.))
+            .h(ROW_HEIGHT)
             .px_3()
             .gap_4()
             .items_center()
@@ -989,14 +1003,23 @@ impl Checker {
 impl Render for Checker {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = active_palette(cx);
-        let mut root = v_flex()
+        // The OS rounds the window corners; the frame rounds with it (zero
+        // when maximized or tiled), or the 1px border is clipped at the arc.
+        let radii = gpui_kit::component::window_corner_radii(window, cx);
+        let root = v_flex()
             .size_full()
             .bg(palette.window)
             .text_color(palette.text)
-            .text_body();
-        if !window.is_maximized() {
-            root = root.border_1().border_color(cx.theme().window_border);
-        }
+            .text_body()
+            .rounded_tl(radii.top_left)
+            .rounded_tr(radii.top_right)
+            .rounded_bl(radii.bottom_left)
+            .rounded_br(radii.bottom_right)
+            // Clips the caption and the bands to the rounded frame, so the
+            // 1px border is not painted over by a square title bar.
+            .overflow_hidden()
+            .border_1()
+            .border_color(cx.theme().window_border);
         let mut root = root
             .on_action(cx.listener(|_, _: &CloseWindow, window, _| window.remove_window()))
             .on_action(cx.listener(|this, _: &ShowLists, _, cx| this.set_page(Page::Lists, cx)))
@@ -1023,6 +1046,9 @@ impl Render for Checker {
             }))
             .on_action(cx.listener(|this, _: &ThemeDark, window, cx| {
                 this.set_preference(ThemePreference::Dark, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ThemeGray, window, cx| {
+                this.set_preference(ThemePreference::Gray, window, cx);
             }))
             .on_action(cx.listener(|this, _: &AboutTheme, _, cx| {
                 this.set_page(Page::Palette, cx);
@@ -1249,6 +1275,22 @@ const STATE_ROWS: &[SampleRow] = &[
         look: look(true, true, false, true),
     },
 ];
+
+/// Breadcrumb of a pane path: one item per segment, a chevron between them.
+fn breadcrumb(path: &'static str) -> Vec<AnyElement> {
+    let mut items = Vec::new();
+    for (index, segment) in path.split('\\').filter(|s| !s.is_empty()).enumerate() {
+        if index > 0 {
+            items.push(
+                Icon::new(IconName::ChevronRight)
+                    .xsmall()
+                    .into_any_element(),
+            );
+        }
+        items.push(segment.into_any_element());
+    }
+    items
+}
 
 fn separator(palette: &Palette) -> impl IntoElement {
     div().w(px(1.)).h_full().flex_shrink_0().bg(palette.border)
@@ -4413,7 +4455,7 @@ impl Checker {
                     .child(
                         h_flex()
                             .w_full()
-                            .h(px(30.))
+                            .h(PANE_HEADER_HEIGHT)
                             .px_2()
                             .items_center()
                             .gap_2()
@@ -4450,7 +4492,7 @@ impl Checker {
             .child(
                 h_flex()
                     .w_full()
-                    .h(px(24.))
+                    .h(ROW_HEIGHT)
                     .px_2()
                     .gap_1()
                     .items_center()
@@ -4458,16 +4500,12 @@ impl Checker {
                     .border_b_1()
                     .border_color(palette.border)
                     .text_color(palette.text_muted)
-                    .child("D:")
-                    .child(Icon::new(IconName::ChevronRight).xsmall())
-                    .child("Projects")
-                    .child(Icon::new(IconName::ChevronRight).xsmall())
-                    .child("gpui-kit-theme"),
+                    .children(breadcrumb(path)),
             )
             .child(
                 h_flex()
                     .w_full()
-                    .h(px(24.))
+                    .h(ROW_HEIGHT)
                     .px_2()
                     .items_center()
                     .bg(palette.chrome)
@@ -4480,15 +4518,23 @@ impl Checker {
                     .child(div().w_32().text_right().child("Изменён")),
             )
             .child(
+                // Each pane owns its scroll region: a short window clips the
+                // rows inside the pane instead of the pane itself.
                 v_flex()
+                    .id(if active {
+                        "lists-rows-active"
+                    } else {
+                        "lists-rows-inactive"
+                    })
                     .flex_1()
                     .min_h_0()
+                    .overflow_y_scroll()
                     .children(rows.iter().map(|row| self.sample_row(row, palette))),
             )
             .child(
                 h_flex()
                     .w_full()
-                    .h(px(24.))
+                    .h(ROW_HEIGHT)
                     .px_2()
                     .items_center()
                     .justify_between()
@@ -4521,7 +4567,7 @@ impl Checker {
                     .child(
                         h_flex()
                             .w_full()
-                            .h(px(36.))
+                            .h(BAND_HEIGHT)
                             .px_2()
                             .items_center()
                             .gap_2()
@@ -4542,7 +4588,7 @@ impl Checker {
                     .child(
                         h_flex()
                             .w_full()
-                            .h(px(36.))
+                            .h(BAND_HEIGHT)
                             .px_2()
                             .items_center()
                             .gap_3()
@@ -4552,6 +4598,7 @@ impl Checker {
                             .child(Input::new(&self.filter).small().w_64())
                             .child(
                                 Checkbox::new("include-same")
+                                    .small()
                                     .label("Показывать совпадающие")
                                     .checked(self.include_same)
                                     .on_change(cx.listener(|this, checked, _, cx| {
@@ -4717,7 +4764,7 @@ impl Checker {
                     .child(
                         h_flex()
                             .w_full()
-                            .h(px(24.))
+                            .h(ROW_HEIGHT)
                             .px_2()
                             .items_center()
                             .justify_between()
@@ -4744,7 +4791,7 @@ impl Checker {
             .child(
                 h_flex()
                     .w_full()
-                    .h(px(30.))
+                    .h(PANE_HEADER_HEIGHT)
                     .px_2()
                     .items_center()
                     .gap_2()
@@ -4836,7 +4883,7 @@ impl Checker {
             .child(
                 h_flex()
                     .w_full()
-                    .h(px(30.))
+                    .h(PANE_HEADER_HEIGHT)
                     .px_2()
                     .items_center()
                     .justify_between()
@@ -4862,7 +4909,7 @@ impl Checker {
             .child(
                 h_flex()
                     .w_full()
-                    .h(px(24.))
+                    .h(ROW_HEIGHT)
                     .px_2()
                     .items_center()
                     .border_t_1()
@@ -4881,7 +4928,7 @@ impl Checker {
             .child(
                 h_flex()
                     .w_full()
-                    .h(px(36.))
+                    .h(BAND_HEIGHT)
                     .px_2()
                     .items_center()
                     .gap_2()
@@ -4903,7 +4950,7 @@ impl Checker {
             .child(
                 h_flex()
                     .w_full()
-                    .h(px(24.))
+                    .h(ROW_HEIGHT)
                     .px_2()
                     .items_center()
                     .bg(palette.chrome)
@@ -4962,7 +5009,7 @@ impl Checker {
             .child(
                 h_flex()
                     .w_full()
-                    .h(px(24.))
+                    .h(ROW_HEIGHT)
                     .px_2()
                     .items_center()
                     .justify_between()
@@ -4984,7 +5031,7 @@ impl Checker {
             .child(
                 h_flex()
                     .w_full()
-                    .h(px(30.))
+                    .h(PANE_HEADER_HEIGHT)
                     .px_2()
                     .items_center()
                     .border_b_1()
@@ -5052,7 +5099,7 @@ impl Checker {
             .child(
                 h_flex()
                     .w_full()
-                    .h(px(24.))
+                    .h(ROW_HEIGHT)
                     .px_2()
                     .items_center()
                     .border_t_1()
@@ -5303,6 +5350,7 @@ impl Checker {
             .child(Input::new(&self.archive_path).small().disabled(true))
             .child(
                 Checkbox::new("field-remember")
+                    .small()
                     .label("Запомнить выбор")
                     .checked(self.include_same)
                     .on_change(cx.listener(|this, checked, _, cx| {
@@ -5611,6 +5659,11 @@ impl Checker {
         let tokens = [
             ("TEXT", format!("{TEXT_REMS:.3} rem")),
             ("ROW_HEIGHT", format!("{ROW_HEIGHT_REMS:.2} rem")),
+            ("BAND_HEIGHT", format!("{BAND_HEIGHT_REMS:.3} rem")),
+            (
+                "PANE_HEADER_HEIGHT",
+                format!("{PANE_HEADER_HEIGHT_REMS:.4} rem"),
+            ),
             ("MARK_BAR", format!("{:.0} px", f32::from(MARK_BAR))),
             ("MARK_SLOT", format!("{:.0} px", f32::from(MARK_SLOT))),
             (
@@ -5679,7 +5732,7 @@ fn open_sample_dialog(window: &mut Window, cx: &mut App) {
 fn compare_head(palette: &Palette) -> impl IntoElement {
     h_flex()
         .w_full()
-        .h(px(24.))
+        .h(ROW_HEIGHT)
         .px_2()
         .items_center()
         .bg(palette.chrome)
@@ -6000,4 +6053,148 @@ fn swatch(palette: &Palette, name: &'static str, color: Hsla) -> impl IntoElemen
                 .child(div().truncate().text_color(palette.text).child(name))
                 .child(div().text_color(palette.text_muted).child(to_hex(color))),
         )
+}
+
+#[cfg(test)]
+mod ui_tests {
+    use super::*;
+    use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
+    use gpui_kit::{Bounds, MouseButton, Pixels, Point, TestAppContext, WindowBounds, point};
+
+    fn open(cx: &mut TestAppContext) -> (gpui_kit::AnyWindowHandle, Entity<Checker>) {
+        cx.update(gpui_kit::init);
+        let options = gpui_kit::WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                point(px(0.), px(0.)),
+                size(px(1280.), px(820.)),
+            ))),
+            ..Default::default()
+        };
+        cx.update(|cx| {
+            gpui_kit::open_window(options, cx, |window, cx| {
+                cx.new(|cx| Checker::new(window, cx))
+            })
+        })
+        .expect("open the checker window")
+    }
+
+    fn click(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App, at: Point<Pixels>) {
+        window.pointer_down(at, MouseButton::Left, cx);
+        window.pointer_up(at, MouseButton::Left, cx);
+        window.render_frame(cx);
+    }
+
+    /// Clicks the title-bar menu row `index` (0 Файл, 1 Вид, 2 Тема, 3 Справка).
+    fn click_menu(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App, index: usize) {
+        let at = window.find(("titlebar-menu", index)).bounds().center();
+        click(window, cx, at);
+    }
+
+    /// Clicks the lowest element with `label`: the popup sits below the tab
+    /// strip, so the popup entry is the last one in y order.
+    fn click_label_lowest(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App, label: &str) {
+        let found = window.find_all_by_label(label);
+        let at = found
+            .last()
+            .unwrap_or_else(|| panic!("no element labelled {label}"))
+            .bounds()
+            .center();
+        click(window, cx, at);
+    }
+
+    /// Number of elements carrying `label`: a page name is both a tab and a
+    /// menu entry, so the count shows whether the popup is open.
+    fn label_count(window: &gpui_kit::Window, label: &str) -> usize {
+        window.find_all_by_label(label).len()
+    }
+
+    fn popup_shows(window: &gpui_kit::Window, label: &str) -> bool {
+        label_count(window, label) > 0
+    }
+
+    #[gpui_kit::test]
+    fn theme_menu_offers_gray_and_applies_it(cx: &mut TestAppContext) {
+        let (handle, checker) = open(cx);
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            click_menu(window, cx, 2);
+            assert!(popup_shows(window, "Как в системе"), "Тема opens its popup");
+            click_label_lowest(window, cx, "Серая");
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let preference = cx.update(|cx| checker.read(cx).preference);
+        assert!(matches!(preference, ThemePreference::Gray), "Серая applied");
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(!popup_shows(window, "Как в системе"), "menu closes after choice");
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn primary_button_opens_the_dialog_and_escape_closes_it(cx: &mut TestAppContext) {
+        let (handle, _checker) = open(cx);
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            click_label_lowest(window, cx, "Компоненты");
+            window.render_frame(cx);
+            window.click("c-primary", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("dialog-cancel").is_some(), "Primary opens the dialog");
+            window.press("escape", cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("dialog-cancel").is_none(), "Esc closes the dialog");
+            window.click("c-primary", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("dialog-cancel").is_some(), "dialog reopens");
+            window.click("dialog-cancel", cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("dialog-cancel").is_none(), "Отмена closes the dialog");
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn menu_switches_on_hover_toggles_on_click_and_closes_on_escape(cx: &mut TestAppContext) {
+        let (handle, _checker) = open(cx);
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            click_menu(window, cx, 2);
+            assert!(popup_shows(window, "Как в системе"));
+
+            // Hover moves the open menu to the neighbour.
+            let view = window.find(("titlebar-menu", 1usize)).bounds().center();
+            window.pointer_move(view, None, cx);
+            window.render_frame(cx);
+            assert!(!popup_shows(window, "Как в системе"), "hover switches menus");
+            assert_eq!(label_count(window, "Анимации"), 2, "Вид lists the pages: tab + entry");
+
+            // A second click on the open row closes it.
+            click_menu(window, cx, 1);
+            assert_eq!(label_count(window, "Анимации"), 1, "second click closes Вид");
+
+            click_menu(window, cx, 2);
+            assert!(popup_shows(window, "Как в системе"));
+            window.press("escape", cx);
+        })
+        .unwrap();
+        // The dismissal is deferred to the next effect cycle, not the key handler.
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(!popup_shows(window, "Как в системе"), "Esc closes the menu");
+        })
+        .unwrap();
+    }
 }

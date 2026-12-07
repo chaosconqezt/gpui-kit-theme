@@ -18,6 +18,19 @@ pub const ROW_HEIGHT_REMS: f32 = 1.75;
 /// [`ROW_HEIGHT_REMS`] as a GPUI length token.
 pub const ROW_HEIGHT: Rems = rems(ROW_HEIGHT_REMS);
 
+/// Height of a 36 px band: page tabs and action bars. Same rem base as
+/// [`ROW_HEIGHT`] (24 px = 1.75 rem), so it grows with the system text scale.
+pub const BAND_HEIGHT_REMS: f32 = 2.625;
+
+/// [`BAND_HEIGHT_REMS`] as a GPUI length token.
+pub const BAND_HEIGHT: Rems = rems(BAND_HEIGHT_REMS);
+
+/// Height of a pane's title band: 30 px at the [`ROW_HEIGHT`] rem base.
+pub const PANE_HEADER_HEIGHT_REMS: f32 = 2.1875;
+
+/// [`PANE_HEADER_HEIGHT_REMS`] as a GPUI length token.
+pub const PANE_HEADER_HEIGHT: Rems = rems(PANE_HEADER_HEIGHT_REMS);
+
 /// Width of the vertical mark strip. The strip is the non-color duplicate of
 /// the mark tone, so a color-blind user still sees the marked row.
 pub const MARK_BAR: Pixels = px(3.0);
@@ -36,6 +49,13 @@ pub const RADIUS_CONTROL: f32 = 4.0;
 
 /// Radius of larger surfaces such as dialogs and popovers.
 pub const RADIUS_SURFACE: f32 = 6.0;
+
+/// Corner radius of client-decorated windows. Windows 11 DWM rounds a
+/// frameless window by this much and clips whatever the app paints square;
+/// the theme mirrors it (`window.radius`) so the root frame and the title
+/// bar round the same corners the OS clips, and the 1px window border
+/// survives the arc.
+pub const RADIUS_WINDOW: f32 = 8.0;
 
 /// Desktop restraint: keyboard focus is a tinted border, not an outer glow.
 pub const FOCUS_RING: bool = false;

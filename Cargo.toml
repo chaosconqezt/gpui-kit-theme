@@ -21,6 +21,7 @@ gpui-kit = { version = "0.12.0", default-features = false, features = [
     "assets",
     "component",
     "gpui-pre",
+    "test-support",
 ] }
 
 # Standalone crate: it has no parent workspace, so it deliberately inherits no

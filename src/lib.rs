@@ -7,7 +7,9 @@
 
 pub mod checks;
 pub mod color;
+pub mod custom;
 pub mod gpui;
+pub mod gray;
 pub mod overrides;
 pub mod palette;
 pub mod preferences;
@@ -18,9 +20,10 @@ pub mod tokens;
 
 use std::path::Path;
 
+pub use custom::ThemeOverlay;
 pub use gpui::{ActivePalette, active_palette, apply, install, style_title_bar, watch};
 pub use overrides::{AccentSource, ColorSource, Overrides};
-pub use palette::{Palette, ThemeConfig, ThemeDocuments};
+pub use palette::{Palette, Radii, ThemeConfig, ThemeDocuments};
 pub use preferences::ThemePreference;
 pub use system::HighContrastColors;
 pub use tokens::*;
@@ -30,6 +33,8 @@ pub const EMBEDDED_DARK: &str = include_str!("../themes/family-dark.json");
 
 /// The guaranteed light family fallback compiled into the binary.
 pub const EMBEDDED_LIGHT: &str = include_str!("../themes/family-light.json");
+
+
 
 /// Parses the embedded dark family theme.
 pub fn embedded() -> Result<ThemeConfig, String> {
