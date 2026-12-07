@@ -132,16 +132,17 @@ pub fn hover_background(palette: &Palette) -> Hsla {
 
 /// The mark colour: name text and strip.
 ///
-/// Readable on the row it is drawn on, hue preserved — a cyan document mark
-/// stays cyan, it is only lightened or darkened until it reads.
+/// Danger red, lightened or darkened until it reads on the content fill
+/// (hue preserved). The document `mark` colour stays for ANSI cyan and
+/// other non-selection uses.
 pub fn mark_color(palette: &Palette) -> Hsla {
-    readable_on(palette.mark, palette.content, MIN_TEXT_CONTRAST)
+    // Marked names read in the danger red, not the document `mark` cyan:
+    // the user asked for red selection (the cursor row keeps the accent
+    // fill, so the two signals stay distinct, as in TC/FAR).
+    readable_on(palette.danger, palette.content, MIN_TEXT_CONTRAST)
 }
 
 /// Alias of [`mark_color`] under the pre-0.5 name.
-///
-/// The tone is no longer deflected from the accent, so both names return the
-/// same document colour.
 pub fn mark_tone(palette: &Palette) -> Hsla {
     mark_color(palette)
 }
