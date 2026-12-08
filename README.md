@@ -165,10 +165,28 @@ is the family `title_bar` (`#0A0A0A` dark, white light), the inactive one steps
 back to `chrome` (`#202020` dark, `#F3F3F3` light) with muted title text, which
 keeps the Explorer active/inactive cue.
 
+The window's outer edge is Windows' own frame: `DWMWA_BORDER_COLOR` pinned to
+`roles::window_border(palette)` — one pixel, a touch stronger than `border`, and
+its own role rather than the caption colour, which the frame would simply merge
+into. DWM draws it along the real window shape, rounded corners included, so the
+theme paints no frame in the client area: a client-side hairline sits on top of
+the OS one (two pixels), and the caption's rounded clip eats it at the arcs.
+A root border is no substitute either — it is painted before its children, so
+the caption and the bands cover it and the window ends up with no edge at all.
+
 A window that hides the native caption and draws its own title bar takes the
 same roles from `roles::title_bar_look(palette, active)`: the active bar fills
 with `title_bar`, the inactive one steps back to `chrome`, and the title text
-falls back to `text_muted`. The checker is the first user of that path
+falls back to `text_muted`. The bar closes itself with a one-pixel `border`
+step under the caption — the line that separates the caption from the body is
+the theme's, so no application draws its own.
+
+The fill comes from
+`roles::title_bar_background(&look)`: a faint vertical bend with a darker top
+edge and the `title_bar` role at the bottom, the shape the framework's own
+caption token has. The theme paints it itself because a theme built from whole
+colours projects a flat token, and a flat caption reads as a slab. The inactive
+window is the flat `chrome` step — a token knows nothing about activation. The checker is the first user of that path
 (`cargo run --example theme_check`): `TitleBar::window_options()` owns dragging
 and double-click, the band is the framework `TITLE_BAR_HEIGHT` high, the app
 mark and the flat application menu sit on the left, and the subject is centered

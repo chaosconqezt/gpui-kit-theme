@@ -13,7 +13,7 @@
 //! from the accent and is never rotated away from it: the accent lives in the
 //! fill, the mark lives in the text, so no hue collision is possible.
 
-use gpui_kit::Hsla;
+use gpui_kit::{Background, Hsla, linear_color_stop, linear_gradient};
 
 use crate::color::{contrast_ratio, mix_towards, text_on, text_on_preferred, with_lightness};
 use crate::palette::Palette;
@@ -99,6 +99,36 @@ pub fn title_bar_look(palette: &Palette, active: bool) -> TitleBarLook {
             muted: palette.text_muted,
         }
     }
+}
+
+/// Caption fill: a faint vertical gradient over the look's own colour — a touch
+/// darker at the top edge, the role's colour at the bottom edge, the way the
+/// framework's own caption token is drawn. The theme hands this straight to
+/// `TitleBar::bg`, because a theme built from whole colours projects a flat
+/// token and the caption would read as a plain slab.
+pub fn title_bar_background(look: &TitleBarLook) -> Background {
+    linear_gradient(
+        180.,
+        linear_color_stop(with_lightness(look.background, TITLE_BAR_BEND), 0.),
+        linear_color_stop(look.background, 1.),
+    )
+}
+
+/// How far the caption's top edge steps off its colour: some three percent of
+/// lightness, which is a handful of hex steps on any bar, so the bend is a hint
+/// and never a gradient the eye can name.
+const TITLE_BAR_BEND: f32 = -0.03;
+
+/// The outer edge of a window: the shared `border` role, a touch stronger —
+/// lighter in dark mode, darker in light mode.
+///
+/// It is its own role and not the hover or the caption: the Win32 window frame
+/// (`DWMWA_BORDER_COLOR`) is pinned to it, so the edge cannot merge into the
+/// caption the way the caption colour did. The client area paints no frame —
+/// Windows draws this one along the real window shape, corners included.
+pub fn window_border(palette: &Palette) -> Hsla {
+    let step = if palette.window.l < 0.5 { 0.015 } else { -0.015 };
+    with_lightness(palette.border, step)
 }
 
 /// Background of the row under the cursor: the system accent, as it is.

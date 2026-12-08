@@ -217,7 +217,7 @@ mod platform {
         text_on_preferred, title_bar_color, with_lightness,
     };
     use crate::palette::PRESSED_ACCENT_STEP;
-    use crate::roles::title_bar_look;
+    use crate::roles::{title_bar_look, window_border};
 
     use super::{
         FALLBACK_BODY_SIZE, HighContrastColors, MIN_TEXT_SCALE, Palette, SystemColors, SystemLook,
@@ -505,6 +505,8 @@ mod platform {
         active_text: u32,
         inactive_caption: u32,
         inactive_text: u32,
+        /// The window's outer edge, the same in both activation states.
+        border: u32,
     }
 
     impl TitleBarStyle {
@@ -520,6 +522,7 @@ mod platform {
                 active_text: caption_colorref(active.foreground),
                 inactive_caption: caption_colorref(inactive.background),
                 inactive_text: caption_colorref(inactive.foreground),
+                border: caption_colorref(window_border(palette)),
             }
         }
     }
@@ -585,13 +588,17 @@ mod platform {
                 std::ptr::from_ref(&text).cast(),
                 std::mem::size_of_val(&text) as u32,
             );
-            // Explorer's caption is one flat fill; a lighter frame would read as
-            // a gray strip under the black title bar.
+            // The frame is the window's outer edge and its own role: painted in
+            // the caption colour it simply merges with the caption and the window
+            // loses its outline. Windows draws it itself, one pixel wide and
+            // along the real window shape, which is why the theme paints no
+            // frame in the client area.
+            let border = style.border;
             let _ = DwmSetWindowAttribute(
                 hwnd,
                 DWMWA_BORDER_COLOR,
-                std::ptr::from_ref(&caption).cast(),
-                std::mem::size_of_val(&caption) as u32,
+                std::ptr::from_ref(&border).cast(),
+                std::mem::size_of_val(&border) as u32,
             );
         }
     }
@@ -747,6 +754,8 @@ mod platform {
             assert!(style.dark);
             assert_eq!(style.active_caption, caption_colorref(dark.title_bar));
             assert_eq!(style.inactive_caption, caption_colorref(dark.chrome));
+            assert_eq!(style.border, caption_colorref(window_border(&dark)));
+            assert_ne!(style.border, style.active_caption);
             assert_ne!(style.active_caption, style.inactive_caption);
             assert_ne!(style.active_text, style.inactive_text);
 

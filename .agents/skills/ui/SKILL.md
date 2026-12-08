@@ -104,7 +104,12 @@ Rules:
   role). This is not a shadow and not a blur: the dialog detaches from the backing while the window
   stays a window.
 - **The app window has a one-pixel outer edge** in the `window_border` role: two dark windows
-  stacked on each other otherwise glue into a single black rectangle.
+  stacked on each other otherwise glue into a single black rectangle. The operating
+  system draws it (`DWMWA_BORDER_COLOR` on Windows), pinned to that role and not to the caption colour
+  it would merge into. Nobody paints a client-side frame: a hairline in the client area lands on top of
+  the OS one as a second, thicker line and the caption's rounded clip eats it at the arcs. A border on
+  the root is no substitute — it is painted under the caption and the bands. A window whose edge is
+  missing reads as a frameless rectangle glued to its neighbour.
 - **A text field and a secondary button must carry a `border` outline at rest.** A `control` fill
   next to a `panel` is almost invisible, and a field filled with `content` has no edge of its own:
   both need the outline. A borderless transparent field is forbidden: it dissolves into the body.
@@ -149,6 +154,15 @@ subject is centered between the menu and the window controls, and minimize / max
 the right. The application menu is a flat row of labels on that same caption — not a second toolbar
 band. The subject is not repeated in the header; the header carries the actions. High contrast keeps
 the system roles.
+
+The caption also closes itself: a one-pixel `border` line under the bar separates it from the body, and
+it comes from the theme — an application that draws its own line under the caption gets two of them.
+
+The caption fill is the theme's faint vertical bend: a touch darker at the top edge, the `title_bar`
+role's colour at the bottom (`title_bar_background` in the theme). It is the shape the framework's
+caption token has, and it is the only gradient in the family — no application adds a second one and no
+other surface gets one. The inactive caption is flat `chrome`: activation is not a colour token. A bar
+painted as one flat colour is a slab, and a slab is what this bend exists to avoid.
 
 Facts live **only** in the footer, actions **only** in the header. The window title is the name of
 the subject plus a "changed on disk" flag — not the size, not the encoding: one value never hangs in
@@ -308,7 +322,7 @@ These are decisions recorded in this document, not eternal truths: changing any 
 editing this file first, then the theme and the code.
 
 - No shadows as a layer marker, no "elevation" through shadow, no background blur (Mica/Acrylic/
-  Smoke), no gradients, no "glass".
+  Smoke), no "glass". The one gradient is the caption bend (§5); nobody paints a second one.
 - No rounding for beauty: there are two radii, a third is not introduced; no pills and no "capsules".
 - No dialog pinned to a corner of its parent and no single fixed width for every dialog: a new window
   is centered over the parent and sized by its content (§5).

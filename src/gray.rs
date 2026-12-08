@@ -1,12 +1,15 @@
 //! The gray family theme: one shade value drives every surface and text role.
 //!
 //! Only the accent is not gray: it comes from the system, and the family accent
-//! is the fallback. Surfaces are steps of lightness from the window; text is
-//! picked for contrast against it, never by hand.
+//! is the fallback. The bands are the platform ladder
+//! ([`crate::color::explorer_surfaces`]) around this window — the same steps the
+//! dark and light themes take on Windows — so a 1px border or separator weighs
+//! the same in all three; text is picked for contrast against the window, never
+//! by hand.
 
 use gpui_kit::Hsla;
 
-use crate::color::{mix_towards, muted_text, text_on, to_hex};
+use crate::color::{explorer_surfaces, mix_towards, muted_text, text_on, to_hex};
 use crate::palette::ThemeConfig;
 
 /// The one knob of the gray theme. Positive is lighter in both modes, negative
@@ -28,16 +31,18 @@ const MIN_MUTED_CONTRAST: f32 = 4.6;
 /// Roles the gray theme does not own (accent, semantic colors, `mark`) come from
 /// `base`; everything else is computed from `shade`.
 pub fn gray_config(base: &ThemeConfig, dark: bool, shade: f32) -> ThemeConfig {
-    let direction = if dark { 1.0 } else { -1.0 };
     let window_l = if dark {
         (DARK_WINDOW + SHADE_STEP * shade).clamp(0.04, 0.30)
     } else {
         (LIGHT_WINDOW + SHADE_STEP * shade).clamp(0.80, 0.99)
     };
-    // Each surface steps away from the window in the mode's direction: up in
-    // dark mode, down in light mode.
-    let step = |delta: f32| to_hex(gray(window_l + direction * delta));
     let window = gray(window_l);
+    // The bands are the system ladder around this window, not a second set of
+    // steps: `explorer_surfaces` is what the Windows palette uses, so the gray
+    // theme's borders and separators weigh exactly what the dark and light
+    // themes weigh. The theme's own steps made the same one-pixel line read
+    // noticeably thicker than in either of them.
+    let surfaces = explorer_surfaces(window, dark);
     let text = text_on(window);
     let muted = muted_text(text, window, MIN_MUTED_CONTRAST);
     // Folder icons stay neutral gray and readable, but distinct from `text_muted`
@@ -45,14 +50,14 @@ pub fn gray_config(base: &ThemeConfig, dark: bool, shade: f32) -> ThemeConfig {
     let folder = mix_towards(text, muted, 0.45);
     ThemeConfig {
         window: to_hex(window),
-        chrome: step(0.02),
-        panel: step(0.05),
-        row_alt: step(0.015),
-        row_hover: step(0.07),
-        row_selected: step(0.12),
-        border: step(0.20),
-        control: step(0.09),
-        control_hover: step(0.15),
+        chrome: to_hex(surfaces.chrome),
+        panel: to_hex(surfaces.panel),
+        row_alt: to_hex(surfaces.row_alt),
+        row_hover: to_hex(surfaces.row_hover),
+        row_selected: to_hex(surfaces.row_selected),
+        border: to_hex(surfaces.border),
+        control: to_hex(surfaces.control),
+        control_hover: to_hex(surfaces.control_hover),
         text: to_hex(text),
         text_muted: to_hex(muted),
         folder: to_hex(folder),
@@ -117,6 +122,8 @@ mod tests {
                 .resolve(mode(dark), &crate::Overrides::default())
                 .expect("resolves");
             let l = |c: Hsla| c.l;
+            // `panel` and `row_hover` are the same step on purpose (a hovered row
+            // reads as a panel), so the ladder is monotone, not strict everywhere.
             let order = [
                 palette.window,
                 palette.chrome,
@@ -128,21 +135,26 @@ mod tests {
             for pair in order.windows(2) {
                 if dark {
                     assert!(
-                        l(pair[0]) < l(pair[1]),
-                        "dark ladder: {:?} < {:?}",
+                        l(pair[0]) <= l(pair[1]),
+                        "dark ladder: {:?} <= {:?}",
                         pair[0],
                         pair[1]
                     );
                 } else {
                     assert!(
-                        l(pair[0]) > l(pair[1]),
-                        "light ladder: {:?} > {:?}",
+                        l(pair[0]) >= l(pair[1]),
+                        "light ladder: {:?} >= {:?}",
                         pair[0],
                         pair[1]
                     );
                 }
             }
-            assert!(contrast_ratio(palette.border, palette.window) >= 1.3);
+            assert!(l(palette.chrome) != l(palette.window), "chrome is its own step");
+            assert!(l(palette.panel) != l(palette.chrome), "panel is its own step");
+            assert!(l(palette.border) != l(palette.row_selected), "border is its own step");
+            // The line weighs what the dark and light themes' line weighs: the
+            // band next to it decides whether a 1px hairline reads as a 1px line.
+            assert!((1.35..=1.65).contains(&contrast_ratio(palette.border, palette.window)));
         }
     }
 

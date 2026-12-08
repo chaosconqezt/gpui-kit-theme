@@ -643,8 +643,9 @@ impl Palette {
         } else {
             self.text.opacity(0.32)
         };
-        // Hairline window edge, only a touch stronger than the shared border.
-        palette.window_border = with_lightness(self.border, 0.015 * direction);
+        // Hairline window edge, only a touch stronger than the shared border:
+        // one role for the framework and for the Win32 DWM frame.
+        palette.window_border = crate::roles::window_border(self);
 
         palette.muted = self.control;
         palette.muted_foreground = self.text_muted;

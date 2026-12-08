@@ -9,10 +9,10 @@
 
 use gpui_kit::component::{Icon, IconName, TitleBar};
 use gpui_kit::prelude::*;
-use gpui_kit::{FontWeight, Window, div};
+use gpui_kit::{Background, FontWeight, Window, div};
 
-use crate::roles::title_bar_look;
-use crate::{Palette, TextToken as _};
+use crate::roles::{title_bar_background, title_bar_look};
+use crate::{Palette, TITLE_BAR_HEIGHT, TextToken as _};
 
 /// Builds the family title bar. `menu` is the optional left-hand menu row (the
 /// main window); `title` is the name from the model. The returned component
@@ -52,8 +52,27 @@ pub fn title_bar(
                 .child(title.into()),
         );
 
+    // The active caption is the role with a faint vertical bend (darker at the
+    // top edge, the colour at the bottom), the inactive one is the flat `chrome`
+    // step: a whole-colour theme projects a flat token, so the fill is ours.
+    let fill: Background = if window.is_window_active() {
+        title_bar_background(&look)
+    } else {
+        look.background.into()
+    };
+
     let bar = TitleBar::new()
-        .bg(look.background)
+        .h(TITLE_BAR_HEIGHT)
+        .bg(fill)
+        // No edge of its own: the window's frame is the operating system's
+        // (`DWMWA_BORDER_COLOR`), one pixel along the real window shape. A
+        // hairline here would sit on top of it and stop square where it curves.
+        //
+        // The band below the caption is another matter: the bar closes itself
+        // with the shared `border` step, so every window separates its caption
+        // from its body in one place, and no application draws that line again.
+        .border_b_1()
+        .border_color(palette.border)
         .text_color(look.foreground)
         .text_body()
         .child(app_icon);

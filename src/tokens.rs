@@ -66,11 +66,13 @@ pub const SHADOW: bool = false;
 /// The compact component size used across the family.
 pub const CONTROL_SIZE: Size = Size::Small;
 
-/// Height of the family's custom window title bar.
+/// Height of the family's custom window title bar: 2 px below the framework
+/// default of 34 px — the family bar is a strip, not a banner.
 ///
-/// The framework's `TitleBar` paints its window controls at this height, so the
-/// family uses the same number instead of inventing a second caption height.
-pub const TITLE_BAR_HEIGHT: Pixels = gpui_kit::component::TITLE_BAR_HEIGHT;
+/// `title_bar::title_bar` applies it to the component; the framework's own
+/// constant is what it lays its window controls out in, so an application that
+/// changes this number checks the caption buttons with it.
+pub const TITLE_BAR_HEIGHT: Pixels = px(32.);
 
 /// The common icon-only toolbar control: 2.333 rem, so it follows the body
 /// text and the system scale.

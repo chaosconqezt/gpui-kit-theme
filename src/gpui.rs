@@ -157,6 +157,9 @@ pub fn apply(
         // A registered theme file clamps active-row and selection opacity to
         // the framework's translucent limits. The family paints selection as
         // a solid surface, so put the resolved colors back after the config.
+        // A theme built from solid colours projects a flat `title_bar` token,
+        // and the framework's `ThemeToken` takes a colour, not a gradient, so
+        // the caption's bend is painted by `title_bar::title_bar` itself.
         theme.colors = colors;
         theme.focus_ring = tokens::FOCUS_RING;
     });

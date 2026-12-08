@@ -9,10 +9,12 @@
 //! the family documents supply the other half. There are no per-application
 //! palettes — every family member paints this same theme.
 
+use std::time::Duration;
+
 use gpui_kit::test::TestSupportExt as _;
 
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, TitleBar, WindowExt as _,
+    Disableable as _, Icon, IconName, Sizable as _, TitleBar, WindowExt as _,
     alert::Alert,
     button::{Button, ButtonVariants as _},
     checkbox::Checkbox,
@@ -30,7 +32,7 @@ use gpui_kit::{
     Entity, Focusable as _, FontWeight, Hsla,
     InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render, Rems,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window,
-    anchored, deferred, div, px, rems, size,
+    anchored, deferred, div, px, relative, rems, size,
 };
 use gpui_kit_theme::{
     Overrides, Palette, TextToken as _, ThemeDocuments, ThemePreference, active_palette, apply,
@@ -199,6 +201,106 @@ fn sample_check_action(index: usize, item: usize) -> Box<dyn gpui_kit::Action> {
     }
 }
 
+/// Симуляция операций на вкладке «Списки»: не картинка, а живая очередь с прогрессом,
+/// паузой, остановкой и конфликтом имени.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SimKind {
+    Copy,
+    Move,
+    Delete,
+}
+
+impl SimKind {
+    fn title(self) -> &'static str {
+        match self {
+            SimKind::Copy => "копирование",
+            SimKind::Move => "перемещение",
+            SimKind::Delete => "удаление",
+        }
+    }
+}
+
+const SIM_FILES: &[(&str, u64)] = &[
+    ("crates\\tn-ui\\src\\dropdown.rs", 48_200),
+    ("crates\\tn-ui\\src\\dialog.rs", 61_400),
+    ("crates\\tn-shell\\src\\shell.rs", 93_800),
+    ("docs\\UI.md", 27_600),
+    ("docs\\KEYS.md", 19_300),
+    ("AGENTS.md", 15_100),
+    ("README.md", 8_400),
+    ("NEW_FINDS.md", 23_300),
+    ("themes\\family-dark.json", 6_700),
+    ("themes\\family-light.json", 6_700),
+    ("Cargo.toml", 1_400),
+    ("total-navigator-src-06.zip", 1_200_000),
+];
+const SIM_FILE_BYTES: u64 = 1000;
+const SIM_STEP: u64 = 200;
+const SIM_FILES_TOTAL: u32 = 12;
+
+#[derive(Clone)]
+struct SimJob {
+    id: u64,
+    kind: SimKind,
+    destination: String,
+    files_total: u32,
+    files_done: u32,
+    bytes_total: u64,
+    bytes_done: u64,
+    current: usize,
+    paused: bool,
+    resolved: bool,
+}
+
+impl SimJob {
+    fn new(id: u64, kind: SimKind, destination: String) -> Self {
+        Self {
+            id,
+            kind,
+            destination,
+            files_total: SIM_FILES_TOTAL,
+            files_done: 0,
+            bytes_total: u64::from(SIM_FILES_TOTAL) * SIM_FILE_BYTES,
+            bytes_done: 0,
+            current: 0,
+            paused: false,
+            resolved: false,
+        }
+    }
+
+    fn percent(&self) -> u8 {
+        (self.bytes_done * 100)
+            .checked_div(self.bytes_total)
+            .unwrap_or(0) as u8
+    }
+
+    fn file_percent(&self) -> u8 {
+        ((self.bytes_done % SIM_FILE_BYTES) * 100 / SIM_FILE_BYTES) as u8
+    }
+
+    fn file_name(&self) -> &'static str {
+        SIM_FILES[self.current.min(SIM_FILES.len() - 1)].0
+    }
+}
+
+#[derive(Clone)]
+enum SimDialog {
+    Transfer { moving: bool },
+    Conflict { job_id: u64, file: &'static str },
+    Delete,
+}
+
+#[derive(Default)]
+struct SimState {
+    queue: Vec<SimJob>,
+    next_id: u64,
+    epoch: u64,
+    dialog: Option<SimDialog>,
+    running: bool,
+    completed: usize,
+    status: String,
+}
+
 struct Checker {
     page: Page,
     preference: ThemePreference,
@@ -207,6 +309,7 @@ struct Checker {
     documents: Result<ThemeDocuments, String>,
     filter: Entity<InputState>,
     archive_path: Entity<InputState>,
+    sim_path: Entity<InputState>,
     include_same: bool,
     only_differences: bool,
     delivery: Option<usize>,
@@ -219,6 +322,7 @@ struct Checker {
     open_menu: Option<usize>,
     menu_popup: Option<Entity<PopupMenu>>,
     _menu_dismiss: Option<Subscription>,
+    sim: SimState,
     _appearance: Subscription,
     _activation: Subscription,
 }
@@ -228,6 +332,9 @@ impl Checker {
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Фильтр по имени"));
         let archive_path =
             cx.new(|cx| InputState::new(window, cx).default_value("D:\\Backup\\2026-12-02"));
+        let sim_path = cx.new(|cx| {
+            InputState::new(window, cx).default_value("D:\\Backup\\Total-Navigator")
+        });
 
         let weak = cx.entity().downgrade();
         let appearance = window.observe_window_appearance(move |window, cx| {
@@ -256,6 +363,7 @@ impl Checker {
             documents: embedded_documents(),
             filter,
             archive_path,
+            sim_path,
             include_same: true,
             only_differences: false,
             delivery: Some(0),
@@ -268,6 +376,7 @@ impl Checker {
             open_menu: None,
             menu_popup: None,
             _menu_dismiss: None,
+            sim: SimState::default(),
             _appearance: appearance,
             _activation: activation,
         };
@@ -560,7 +669,7 @@ impl Checker {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         match self.page {
-            Page::Lists => self.lists_page(palette).into_any_element(),
+            Page::Lists => self.lists_page(palette, window, cx).into_any_element(),
             Page::Compare => self.compare_page(palette, cx).into_any_element(),
             Page::Archive => self.archive_page(palette).into_any_element(),
             Page::Components => self.components_page(palette, cx).into_any_element(),
@@ -573,8 +682,9 @@ impl Checker {
 impl Render for Checker {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = active_palette(cx);
-        // The OS rounds the window corners; the frame rounds with it (zero
-        // when maximized or tiled), or the 1px border is clipped at the arc.
+        // The OS rounds the window corners and draws the window's 1px edge
+        // along them (DWM border); the client area only clips its own bands to
+        // the same radii, so no square corner sticks out from under the frame.
         let radii = gpui_kit::component::window_corner_radii(window, cx);
         let root = v_flex()
             .size_full()
@@ -585,11 +695,7 @@ impl Render for Checker {
             .rounded_tr(radii.top_right)
             .rounded_bl(radii.bottom_left)
             .rounded_br(radii.bottom_right)
-            // Clips the caption and the bands to the rounded frame, so the
-            // 1px border is not painted over by a square title bar.
-            .overflow_hidden()
-            .border_1()
-            .border_color(cx.theme().window_border);
+            .overflow_hidden();
         let mut root = root
             .on_action(cx.listener(|_, _: &CloseWindow, window, _| window.remove_window()))
             .on_action(cx.listener(|this, _: &ShowLists, _, cx| this.set_page(Page::Lists, cx)))
@@ -680,6 +786,19 @@ const fn look(cursor: bool, marked: bool, hover: bool, active: bool) -> RowLook 
     }
 }
 
+// Метрики панели TN: колонки и полоса прокрутки фиксированы, строка списка плотнее
+// общей `ROW_HEIGHT` (в TN — доля токена с полом 18 px).
+const TN_SIZE_WIDTH: f32 = 80.0;
+const TN_DATE_WIDTH: f32 = 118.0;
+const TN_SCROLLBAR_WIDTH: f32 = 10.0;
+const TN_ROW_FRACTION: f32 = 0.78;
+
+fn tn_panel_row(window: &Window) -> f32 {
+    (f32::from(ROW_HEIGHT.to_pixels(window.rem_size())) * TN_ROW_FRACTION)
+        .round()
+        .max(18.0)
+}
+
 #[derive(Clone, Copy)]
 struct SampleRow {
     name: &'static str,
@@ -705,9 +824,16 @@ const LEFT_ROWS: &[SampleRow] = &[
         look: look(false, false, false, true),
     },
     SampleRow {
-        name: "themes",
+        name: "docs",
         size: "",
         date: "01.12.2026 18:40",
+        folder: true,
+        look: look(false, false, false, true),
+    },
+    SampleRow {
+        name: ".agents",
+        size: "",
+        date: "30.11.2026 12:06",
         folder: true,
         look: look(false, false, false, true),
     },
@@ -719,39 +845,39 @@ const LEFT_ROWS: &[SampleRow] = &[
         look: look(false, false, false, true),
     },
     SampleRow {
-        name: "README.md",
+        name: "Cargo.lock",
+        size: "184 КБ",
+        date: "02.12.2026 08:01",
+        folder: false,
+        look: look(false, false, false, true),
+    },
+    SampleRow {
+        name: "AGENTS.md",
         size: "14,8 КБ",
         date: "28.11.2026 21:11",
         folder: false,
         look: look(false, true, false, true),
     },
     SampleRow {
-        name: "examples",
-        size: "",
+        name: "README.md",
+        size: "8,2 КБ",
         date: "02.12.2026 10:30",
-        folder: true,
-        look: look(false, false, true, true),
-    },
-    SampleRow {
-        name: "src",
-        size: "",
-        date: "02.12.2026 10:31",
-        folder: true,
-        look: look(false, false, false, true),
-    },
-    SampleRow {
-        name: "theme-dark.json",
-        size: "493 Б",
-        date: "01.12.2026 17:55",
         folder: false,
-        look: look(true, true, false, true),
+        look: look(true, false, false, true),
     },
     SampleRow {
-        name: "theme-light.json",
-        size: "493 Б",
-        date: "01.12.2026 17:55",
+        name: "NEW_FINDS.md",
+        size: "22,7 КБ",
+        date: "02.12.2026 10:31",
         folder: false,
         look: look(false, true, false, true),
+    },
+    SampleRow {
+        name: "total-navigator-src-06.zip",
+        size: "1,2 МБ",
+        date: "01.12.2026 17:55",
+        folder: false,
+        look: look(false, false, false, true),
     },
     SampleRow {
         name: "target",
@@ -778,7 +904,7 @@ const RIGHT_ROWS: &[SampleRow] = &[
         look: look(false, false, false, false),
     },
     SampleRow {
-        name: "themes",
+        name: "docs",
         size: "",
         date: "01.12.2026 18:40",
         folder: true,
@@ -796,35 +922,21 @@ const RIGHT_ROWS: &[SampleRow] = &[
         size: "14,6 КБ",
         date: "27.11.2026 19:04",
         folder: false,
-        look: look(false, false, false, false),
+        look: look(false, true, false, false),
     },
     SampleRow {
-        name: "examples",
-        size: "",
+        name: "total-navigator-src-06.zip",
+        size: "1,2 МБ",
         date: "02.12.2026 10:30",
-        folder: true,
-        look: look(false, false, false, false),
-    },
-    SampleRow {
-        name: "src",
-        size: "",
-        date: "02.12.2026 10:29",
-        folder: true,
-        look: look(false, false, false, false),
-    },
-    SampleRow {
-        name: "theme-dark.json",
-        size: "493 Б",
-        date: "01.12.2026 17:55",
         folder: false,
         look: look(true, false, false, false),
     },
     SampleRow {
-        name: "theme-light.json",
-        size: "493 Б",
-        date: "01.12.2026 17:55",
+        name: "PLAN.md",
+        size: "6,1 КБ",
+        date: "02.12.2026 10:29",
         folder: false,
-        look: look(false, true, false, false),
+        look: look(false, false, false, false),
     },
     SampleRow {
         name: "target",
@@ -873,24 +985,45 @@ const STATE_ROWS: &[SampleRow] = &[
     },
 ];
 
-/// Breadcrumb of a pane path: one item per segment, a chevron between them.
-fn breadcrumb(path: &'static str) -> Vec<AnyElement> {
+/// Путь панели как в TN: сегменты кликабельны, разделитель — сам `\`, без веб-чипсов.
+fn breadcrumb(path: &'static str, palette: &Palette) -> Vec<AnyElement> {
     let mut items = Vec::new();
     for (index, segment) in path.split('\\').filter(|s| !s.is_empty()).enumerate() {
-        if index > 0 {
+        if index > 1 {
             items.push(
-                Icon::new(IconName::ChevronRight)
-                    .xsmall()
+                div()
+                    .flex_none()
+                    .text_color(palette.text_muted)
+                    .child("\\")
                     .into_any_element(),
             );
         }
-        items.push(segment.into_any_element());
+        let label = if index == 0 {
+            format!("{segment}:\\")
+        } else {
+            segment.to_string()
+        };
+        items.push(
+            div()
+                .min_w(px(0.))
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .child(label)
+                .into_any_element(),
+        );
     }
     items
 }
 
 fn separator(palette: &Palette) -> impl IntoElement {
-    div().w(px(1.)).h_full().flex_shrink_0().bg(palette.border)
+    div()
+        .w(px(6.))
+        .h_full()
+        .flex_shrink_0()
+        .flex()
+        .justify_center()
+        .child(div().w(px(1.)).h_full().bg(palette.border))
 }
 
 fn section_title(title: &'static str, palette: &Palette) -> impl IntoElement {
@@ -979,145 +1112,1161 @@ impl Checker {
             )
     }
 
-    fn lists_page(&self, palette: &Palette) -> impl IntoElement {
-        h_flex()
+    fn lists_page(
+        &self,
+        palette: &Palette,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let row = tn_panel_row(window);
+        div()
+            .relative()
             .size_full()
-            .min_h_0()
-            .child(self.pane(
-                palette,
-                true,
-                LEFT_ROWS,
-                "D:\\Projects\\gpui-kit-theme",
-                "10 объектов",
-                "Отмечено: 3",
-            ))
-            .child(separator(palette))
-            .child(self.pane(
-                palette,
-                false,
-                RIGHT_ROWS,
-                "E:\\Backup\\gpui-kit-theme",
-                "10 объектов",
-                "Отмечено: 2",
-            ))
+            .child(
+                v_flex()
+                    .size_full()
+                    .min_h_0()
+                    .flex_col()
+                    .bg(palette.content)
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_h_0()
+                            .child(self.tn_pane(
+                                palette,
+                                true,
+                                LEFT_ROWS,
+                                "C:\\vibecode\\Total-Navigator",
+                                "C:",
+                                row,
+                            ))
+                            .child(separator(palette))
+                            .child(self.tn_pane(
+                                palette,
+                                false,
+                                RIGHT_ROWS,
+                                "D:\\Backup\\Total-Navigator",
+                                "D:",
+                                row,
+                            )),
+                    )
+                    .child(self.tn_summaries(palette))
+                    .child(self.tn_status_line(palette))
+                    .child(self.tn_key_bar(palette, cx))
+                    .child(self.operations_strip(palette, cx)),
+            )
+            .children(self.sim_layer(palette, cx))
     }
 
-    fn pane(
+    /// Одна панель в нынешнем виде TN: вкладки, путь, колонки, строки и своя полоса прокрутки.
+    fn tn_pane(
         &self,
         palette: &Palette,
         active: bool,
         rows: &'static [SampleRow],
         path: &'static str,
-        count: &'static str,
-        marked: &'static str,
+        drive: &'static str,
+        row_height: f32,
     ) -> impl IntoElement {
-        let underline = if active {
-            palette.accent
+        let (tabs, filter): (&[&'static str], Option<&'static str>) = if active {
+            (&["Total-Navigator", "gpui-kit-theme"], None)
         } else {
-            palette.chrome
+            (&["Backup"], Some("*.md"))
         };
-
         v_flex()
             .flex_1()
             .min_w_0()
             .h_full()
+            .overflow_hidden()
             .bg(palette.content)
-            .child(
-                v_flex()
-                    .w_full()
-                    .bg(palette.chrome)
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .h(PANE_HEADER_HEIGHT)
-                            .px_2()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                Icon::new(IconName::FolderOpen)
-                                    .small()
-                                    .text_color(palette.text_muted),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(palette.text)
-                                    .child(path),
-                            )
-                            .child(
-                                div()
-                                    .text_color(if active {
-                                        palette.text
-                                    } else {
-                                        palette.text_muted
-                                    })
-                                    .child(if active {
-                                        "активная"
-                                    } else {
-                                        "неактивная"
-                                    }),
-                            ),
-                    )
-                    .child(div().w_full().h(PANE_UNDERLINE).bg(underline)),
-            )
+            .child(self.tn_tabs(palette, tabs))
+            .child(self.tn_pane_header(palette, active, drive, path))
+            .child(self.tn_columns(palette, row_height))
+            .children(filter.map(|mask| self.tn_filter_bar(palette, mask, row_height)))
             .child(
                 h_flex()
-                    .w_full()
-                    .h(ROW_HEIGHT)
-                    .px_2()
-                    .gap_1()
-                    .items_center()
-                    .bg(palette.content)
-                    .border_b_1()
-                    .border_color(palette.border)
-                    .text_color(palette.text_muted)
-                    .children(breadcrumb(path)),
-            )
-            .child(
-                h_flex()
-                    .w_full()
-                    .h(ROW_HEIGHT)
-                    .px_2()
-                    .items_center()
-                    .bg(palette.chrome)
-                    .border_b_1()
-                    .border_color(palette.border)
-                    .text_color(palette.text_muted)
-                    .child(div().w(MARK_SLOT).flex_shrink_0())
-                    .child(div().flex_1().child("Имя"))
-                    .child(div().w_20().text_right().child("Размер"))
-                    .child(div().w_32().text_right().child("Изменён")),
-            )
-            .child(
-                // Each pane owns its scroll region: a short window clips the
-                // rows inside the pane instead of the pane itself.
-                v_flex()
-                    .id(if active {
-                        "lists-rows-active"
-                    } else {
-                        "lists-rows-inactive"
-                    })
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
-                    .children(rows.iter().map(|row| self.sample_row(row, palette))),
+                    .w_full()
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_h_0()
+                            .justify_start()
+                            .overflow_hidden()
+                            .children(rows.iter().map(|row| self.tn_row(row, palette, row_height))),
+                    )
+                    .child(self.tn_scrollbar(palette)),
+            )
+    }
+
+    fn tn_tabs(&self, palette: &Palette, labels: &[&'static str]) -> impl IntoElement {
+        let mut bar = h_flex()
+            .w_full()
+            .h(ROW_HEIGHT)
+            .items_center()
+            .overflow_hidden()
+            .bg(palette.chrome)
+            .border_b_1()
+            .border_color(palette.border);
+        for (index, label) in labels.iter().enumerate() {
+            let selected = index == 0;
+            bar = bar.child(
+                h_flex()
+                    .flex_none()
+                    .h_full()
+                    .items_center()
+                    .px_2()
+                    .bg(if selected {
+                        palette.panel
+                    } else {
+                        palette.chrome
+                    })
+                    .border_r_1()
+                    .border_t_1()
+                    .border_color(if selected {
+                        palette.accent
+                    } else {
+                        palette.border
+                    })
+                    .text_color(if selected {
+                        palette.text
+                    } else {
+                        palette.text_muted
+                    })
+                    .child(*label),
+            );
+        }
+        bar.child(
+            div()
+                .flex_none()
+                .px_2()
+                .text_color(palette.text_muted)
+                .child("+"),
+        )
+    }
+
+    fn tn_pane_header(
+        &self,
+        palette: &Palette,
+        active: bool,
+        drive: &'static str,
+        path: &'static str,
+    ) -> impl IntoElement {
+        h_flex()
+            .w_full()
+            .h(ROW_HEIGHT)
+            .items_center()
+            .gap_2()
+            .pr_2()
+            .bg(palette.chrome)
+            .text_color(if active {
+                palette.text
+            } else {
+                palette.text_muted
+            })
+            .border_b(PANE_UNDERLINE)
+            .border_color(if active {
+                palette.accent
+            } else {
+                palette.chrome
+            })
+            .child(
+                h_flex()
+                    .flex_none()
+                    .h_full()
+                    .items_center()
+                    .px_2()
+                    .border_r_1()
+                    .border_color(palette.border)
+                    .child(drive),
             )
             .child(
                 h_flex()
-                    .w_full()
-                    .h(ROW_HEIGHT)
-                    .px_2()
+                    .flex_1()
+                    .min_w_0()
                     .items_center()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .children(breadcrumb(path, palette)),
+            )
+    }
+
+    fn tn_columns(&self, palette: &Palette, row_height: f32) -> impl IntoElement {
+        h_flex()
+            .w_full()
+            .h(px(row_height))
+            .items_center()
+            .px_1()
+            .bg(palette.chrome)
+            .text_color(palette.text_muted)
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .items_center()
+                    .gap_0p5()
+                    .pl(px(row_height + 2.0))
+                    .text_color(palette.accent)
+                    .child(div().overflow_hidden().whitespace_nowrap().child("Имя"))
+                    .child(
+                        div()
+                            .w(px(14.))
+                            .flex_none()
+                            .flex()
+                            .justify_center()
+                            .child("↑"),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .w(px(TN_SIZE_WIDTH))
+                    .flex_none()
+                    .h_full()
+                    .items_center()
+                    .justify_end()
+                    .pr_2()
+                    .border_l_1()
+                    .border_color(palette.border)
+                    .child("Размер"),
+            )
+            .child(
+                h_flex()
+                    .w(px(TN_DATE_WIDTH))
+                    .flex_none()
+                    .h_full()
+                    .items_center()
+                    .pl_1()
+                    .border_l_1()
+                    .border_color(palette.border)
+                    .child("Дата"),
+            )
+    }
+
+    fn tn_filter_bar(
+        &self,
+        palette: &Palette,
+        mask: &'static str,
+        row_height: f32,
+    ) -> impl IntoElement {
+        h_flex()
+            .w_full()
+            .h(px(row_height))
+            .px_1()
+            .items_center()
+            .gap_1()
+            .bg(palette.chrome)
+            .border_b_1()
+            .border_color(palette.border)
+            .text_color(palette.text_muted)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .child(format!("Фильтр: {mask} · показано 3 из 8")),
+            )
+            .child(Icon::new(IconName::Close).small())
+    }
+
+    fn tn_row(&self, row: &SampleRow, palette: &Palette, row_height: f32) -> AnyElement {
+        let look = row.look;
+        let name = if row.name == ".." && !look.cursor {
+            palette.text_muted
+        } else {
+            roles::row_name_foreground(look, palette)
+        };
+        let body = if look.cursor {
+            roles::row_foreground(look, palette)
+        } else {
+            palette.text_muted
+        };
+        let icon = match row.name {
+            ".." => IconName::ArrowUp,
+            _ if row.folder => IconName::Folder,
+            _ => IconName::File,
+        };
+        let icon_color = if look.cursor {
+            name
+        } else if row.name == ".." {
+            palette.text_muted
+        } else if row.folder {
+            roles::folder_icon(palette)
+        } else {
+            roles::file_icon(palette)
+        };
+        let mut line = h_flex().w_full().h(px(row_height)).px_1().items_center();
+        if look.cursor {
+            let fill = roles::row_background(look, palette);
+            // В неактивной панели курсор виден, но не спорит с активным (как в TN).
+            line = line.bg(if look.active {
+                fill
+            } else {
+                Hsla {
+                    a: fill.a * 0.35,
+                    ..fill
+                }
+            });
+        }
+        line.child(
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .w(px(row_height - 6.0))
+                .h(px(row_height - 6.0))
+                .text_color(icon_color)
+                .child(Icon::new(icon)),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .pl_1()
+                .pr_2()
+                .text_color(name)
+                .child(row.name),
+        )
+        .child(
+            div()
+                .w(px(TN_SIZE_WIDTH))
+                .flex_shrink_0()
+                .flex()
+                .justify_end()
+                .pr_2()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_color(body)
+                .child(row.size),
+        )
+        .child(
+            div()
+                .w(px(TN_DATE_WIDTH))
+                .flex_shrink_0()
+                .pl_1()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_color(body)
+                .child(row.date),
+        )
+        .into_any_element()
+    }
+
+    fn tn_scrollbar(&self, palette: &Palette) -> impl IntoElement {
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .items_center()
+            .w(px(TN_SCROLLBAR_WIDTH))
+            .self_stretch()
+            .bg(Hsla {
+                a: 0.5,
+                ..palette.border
+            })
+            .child(
+                div()
+                    .w(px(4.))
+                    .h(px(56.))
+                    .mt(px(4.))
+                    .rounded(px(2.))
+                    .bg(palette.text_muted),
+            )
+    }
+
+    fn tn_summaries(&self, palette: &Palette) -> impl IntoElement {
+        h_flex()
+            .w_full()
+            .py_1()
+            .text_color(palette.text_muted)
+            .child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .justify_center()
+                    .child("11 объектов · отмечено 2 · 1,4 МБ"),
+            )
+            .child(
+                div()
+                    .w(px(6.))
+                    .flex()
+                    .justify_center()
+                    .child(div().w(px(1.)).h(px(14.)).bg(palette.border)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .justify_center()
+                    .child(format!(
+                        "{} объектов · отмечено 2 · 512 МБ",
+                        8 + self.sim.completed * SIM_FILES_TOTAL as usize
+                    )),
+            )
+    }
+
+    fn tn_status_line(&self, palette: &Palette) -> impl IntoElement {
+        let (job_line, status) = match self.sim.queue.first() {
+            Some(job) => (
+                format!(
+                    "{} {}/{} · {}%",
+                    job.kind.title(),
+                    job.files_done,
+                    job.files_total,
+                    job.percent()
+                ),
+                if job.paused {
+                    "пауза".to_string()
+                } else {
+                    self.sim.status.clone()
+                },
+            ),
+            None => (
+                "нет операций".to_string(),
+                if self.sim.status.is_empty() {
+                    "F5 / F6 / F8 запускают симуляцию".to_string()
+                } else {
+                    self.sim.status.clone()
+                },
+            ),
+        };
+        h_flex()
+            .w_full()
+            .h(ROW_HEIGHT)
+            .px_2()
+            .items_center()
+            .gap_2()
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .text_color(palette.text_muted)
+            .child(div().text_color(palette.accent).child(job_line))
+            .child("·")
+            .child(status)
+    }
+
+    fn tn_key_bar(&self, palette: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        const LABELS: &[&str] = &[
+            "F3 Просмотр",
+            "F4 Правка",
+            "F5 Копирование",
+            "F6 Перемещение",
+            "F7 Каталог",
+            "F8 Удаление",
+            "F10 Выход",
+        ];
+        let mut bar = h_flex()
+            .w_full()
+            .py_0p5()
+            .bg(palette.chrome)
+            .border_t_1()
+            .border_color(palette.border);
+        for (index, label) in LABELS.iter().enumerate() {
+            let mut cell = div().flex_1().min_w(px(0.));
+            if index + 1 < LABELS.len() {
+                cell = cell.border_r_1().border_color(palette.border);
+            }
+            let mut button = Button::new(format!("tn-fkey-{index}"))
+                .small()
+                .ghost()
+                .w_full()
+                .justify_center()
+                .text_color(palette.text)
+                .label(*label);
+            match index {
+                2 => {
+                    button = button
+                        .on_click(cx.listener(|this, _, _, cx| this.open_transfer(false, cx)));
+                }
+                3 => {
+                    button =
+                        button.on_click(cx.listener(|this, _, _, cx| this.open_transfer(true, cx)));
+                }
+                5 => {
+                    button = button.on_click(cx.listener(|this, _, _, cx| this.open_delete(cx)));
+                }
+                _ => {}
+            }
+            bar = bar.child(cell.child(button));
+        }
+        bar
+    }
+
+    fn operations_strip(&self, palette: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        v_flex()
+            .flex_none()
+            .gap(px(6.))
+            .p(px(8.))
+            .bg(palette.window)
+            .border_t_1()
+            .border_color(palette.border)
+            .child(section_title("Операции и диалоги", palette))
+            .child(
+                h_flex()
+                    .w_full()
+                    .gap(px(8.))
+                    .items_stretch()
+                    .child(self.copy_progress_card(palette, cx))
+                    .child(self.queue_card(palette, cx))
+                    .child(self.launch_card(palette, cx)),
+            )
+    }
+
+    fn operation_card(&self, palette: &Palette) -> gpui_kit::Div {
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w(px(260.))
+            .overflow_hidden()
+            .bg(palette.panel)
+            .border_1()
+            .border_color(palette.border)
+            .rounded(px(RADIUS_SURFACE))
+    }
+
+    fn tn_dialog_header(&self, title: &'static str, palette: &Palette) -> impl IntoElement {
+        h_flex()
+            .w_full()
+            .h(ROW_HEIGHT)
+            .px_2()
+            .items_center()
+            .justify_between()
+            .bg(palette.chrome)
+            .border_b_1()
+            .border_color(palette.border)
+            .text_color(palette.text)
+            .child(title)
+            .child(
+                Icon::new(IconName::Close)
+                    .small()
+                    .text_color(palette.text_muted),
+            )
+    }
+
+    fn progress_block(
+        &self,
+        palette: &Palette,
+        label: impl Into<String>,
+        percent: u8,
+        fraction: f32,
+    ) -> impl IntoElement {
+        let label = label.into();
+        v_flex()
+            .gap(px(2.))
+            .child(
+                h_flex()
                     .justify_between()
+                    .text_color(palette.text_muted)
+                    .child(label)
+                    .child(format!("{percent}%")),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .h(px(8.))
+                    .rounded(px(RADIUS_CONTROL))
+                    .bg(palette.chrome)
+                    .border_1()
+                    .border_color(palette.border)
+                    .overflow_hidden()
+                    .child(div().h_full().w(relative(fraction)).bg(palette.accent)),
+            )
+    }
+
+    fn sim_button(&self, id: &'static str, label: &'static str) -> Button {
+        Button::new(id)
+            .small()
+            .w(px(96.))
+            .min_w(px(96.))
+            .justify_center()
+            .label(label)
+    }
+
+    fn copy_progress_card(&self, palette: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let card = self
+            .operation_card(palette)
+            .child(self.tn_dialog_header("Ход операции", palette));
+        let Some(job) = self.sim.queue.first() else {
+            return card
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .gap(px(4.))
+                        .p(px(6.))
+                        .child(
+                            div()
+                                .text_color(palette.text_muted)
+                                .child("Нет запущенных операций."),
+                        )
+                        .child(
+                            div()
+                                .text_color(palette.text_muted)
+                                .child("F5 / F6 / F8 или кнопки справа запускают симуляцию."),
+                        ),
+                )
+                .child(
+                    h_flex()
+                        .w_full()
+                        .justify_end()
+                        .p(px(4.))
+                        .bg(palette.chrome)
+                        .border_t_1()
+                        .border_color(palette.border),
+                );
+        };
+        let percent = job.percent();
+        let file_percent = job.file_percent();
+        let kind = job.kind;
+        let paused = job.paused;
+        card.child(
+            v_flex()
+                .flex_1()
+                .gap(px(4.))
+                .p(px(6.))
+                .child(
+                    div()
+                        .text_color(palette.text_muted)
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .child(format!("{} → {}", kind.title(), job.destination)),
+                )
+                .child(
+                    div()
+                        .text_color(palette.text)
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .child(job.file_name()),
+                )
+                .child(self.progress_block(
+                    palette,
+                    "Текущий файл",
+                    file_percent,
+                    f32::from(file_percent) / 100.0,
+                ))
+                .child(self.progress_block(
+                    palette,
+                    format!("Всего: {}/{}", job.files_done, job.files_total),
+                    percent,
+                    f32::from(percent) / 100.0,
+                )),
+        )
+        .child(
+            h_flex()
+                .w_full()
+                .justify_end()
+                .gap(px(4.))
+                .p(px(4.))
+                .bg(palette.chrome)
+                .border_t_1()
+                .border_color(palette.border)
+                .child(
+                    self.sim_button("tn-copy-pause", if paused { "Продолжить" } else { "Пауза" })
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_pause(cx))),
+                )
+                .child(
+                    self.sim_button("tn-copy-stop", "Остановить")
+                        .danger()
+                        .outline()
+                        .on_click(cx.listener(|this, _, _, cx| this.stop_sim(cx))),
+                ),
+        )
+    }
+
+    fn queue_line(
+        &self,
+        palette: &Palette,
+        kind: impl Into<String>,
+        count: impl Into<String>,
+        percent: u8,
+        fraction: f32,
+        running: bool,
+    ) -> impl IntoElement {
+        let kind = kind.into();
+        let count = count.into();
+        v_flex()
+            .gap(px(2.))
+            .child(
+                h_flex()
+                    .justify_between()
+                    .text_color(if running {
+                        palette.text
+                    } else {
+                        palette.text_muted
+                    })
+                    .child(format!("{kind} · {count}"))
+                    .child(if running {
+                        format!("{percent}%")
+                    } else {
+                        "ждёт".to_string()
+                    }),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .h(px(4.))
+                    .rounded(px(2.))
+                    .bg(palette.chrome)
+                    .overflow_hidden()
+                    .child(div().h_full().w(relative(fraction)).bg(if running {
+                        palette.accent
+                    } else {
+                        palette.text_muted
+                    })),
+            )
+    }
+
+    fn queue_card(&self, palette: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut body = v_flex().flex_1().gap(px(5.)).p(px(6.));
+        if self.sim.queue.is_empty() {
+            body = body.child(div().text_color(palette.text_muted).child("Очередь пуста."));
+        } else {
+            for (index, job) in self.sim.queue.iter().enumerate() {
+                let percent = job.percent();
+                body = body.child(self.queue_line(
+                    palette,
+                    job.kind.title(),
+                    format!("{}/{}", job.files_done, job.files_total),
+                    percent,
+                    f32::from(percent) / 100.0,
+                    index == 0 && !job.paused,
+                ));
+            }
+        }
+        self.operation_card(palette)
+            .child(self.tn_dialog_header("Очередь", palette))
+            .child(body)
+            .child(
+                h_flex()
+                    .w_full()
+                    .justify_end()
+                    .gap(px(4.))
+                    .p(px(4.))
                     .bg(palette.chrome)
                     .border_t_1()
                     .border_color(palette.border)
-                    .text_color(palette.text_muted)
-                    .child(count)
-                    .child(marked),
+                    .child(
+                        self.sim_button("tn-queue-pause", "Пауза")
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_pause(cx))),
+                    )
+                    .child(
+                        self.sim_button("tn-queue-cancel", "Остановить")
+                            .danger()
+                            .outline()
+                            .on_click(cx.listener(|this, _, _, cx| this.stop_sim(cx))),
+                    ),
+            )
+    }
+
+    fn launch_card(&self, palette: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let status = if self.sim.status.is_empty() {
+            "Симуляция ждёт запуска."
+        } else {
+            self.sim.status.as_str()
+        };
+        self.operation_card(palette)
+            .child(self.tn_dialog_header("Запуск", palette))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .gap(px(4.))
+                    .p(px(6.))
+                    .child(
+                        h_flex()
+                            .flex_wrap()
+                            .gap(px(4.))
+                            .child(
+                                self.sim_button("sim-launch-copy", "Копировать").on_click(
+                                    cx.listener(|this, _, _, cx| this.open_transfer(false, cx)),
+                                ),
+                            )
+                            .child(
+                                self.sim_button("sim-launch-move", "Переместить").on_click(
+                                    cx.listener(|this, _, _, cx| this.open_transfer(true, cx)),
+                                ),
+                            )
+                            .child(
+                                self.sim_button("sim-launch-delete", "Удалить")
+                                    .danger()
+                                    .on_click(cx.listener(|this, _, _, cx| this.open_delete(cx))),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_color(palette.text_muted)
+                            .child("Кнопки панели F5 / F6 / F8 делают то же самое."),
+                    )
+                    .child(div().text_color(palette.text).child(status.to_string())),
+            )
+    }
+
+    fn open_transfer(&mut self, moving: bool, cx: &mut Context<Self>) {
+        self.sim.dialog = Some(SimDialog::Transfer { moving });
+        self.sim.running = false;
+        cx.notify();
+    }
+
+    fn open_delete(&mut self, cx: &mut Context<Self>) {
+        self.sim.dialog = Some(SimDialog::Delete);
+        self.sim.running = false;
+        cx.notify();
+    }
+
+    fn close_sim_dialog(&mut self, cx: &mut Context<Self>) {
+        self.sim.dialog = None;
+        if self.sim.queue.first().is_some_and(|job| !job.paused) {
+            self.ensure_sim_task(cx);
+        }
+        cx.notify();
+    }
+
+    fn start_sim(&mut self, kind: SimKind, cx: &mut Context<Self>) {
+        let id = self.sim.next_id;
+        self.sim.next_id += 1;
+        let destination = self.sim_path.read(cx).value().to_string();
+        self.sim.queue.push(SimJob::new(id, kind, destination));
+        self.sim.status = format!("запущено: {}", kind.title());
+        self.sim.dialog = None;
+        self.ensure_sim_task(cx);
+        cx.notify();
+    }
+
+    /// Один цикл на очередь: тикает, пока есть работа; пауза, конфликт и диалог его останавливают.
+    /// `epoch` отличает старый цикл от нового, иначе после «пауза → продолжить» тикали бы два.
+    fn ensure_sim_task(&mut self, cx: &mut Context<Self>) {
+        if self.sim.running {
+            return;
+        }
+        self.sim.running = true;
+        self.sim.epoch += 1;
+        let epoch = self.sim.epoch;
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(120))
+                    .await;
+                let keep = this
+                    .update(cx, |this, cx| {
+                        if this.sim.epoch != epoch {
+                            return false;
+                        }
+                        this.sim_tick();
+                        cx.notify();
+                        this.sim.running && this.sim.epoch == epoch
+                    })
+                    .unwrap_or(false);
+                if !keep {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn sim_tick(&mut self) {
+        if self.sim.dialog.is_some() {
+            return;
+        }
+        if self.sim.queue.first().is_some_and(|job| job.paused) {
+            self.sim.running = false;
+            return;
+        }
+        let mut conflict = None;
+        let mut finished = None;
+        if let Some(job) = self.sim.queue.first_mut() {
+            job.bytes_done = (job.bytes_done + SIM_STEP).min(job.bytes_total);
+            job.files_done = (job.bytes_done / SIM_FILE_BYTES) as u32;
+            job.current = (job.files_done as usize).min(SIM_FILES.len() - 1);
+            if job.kind != SimKind::Delete && job.files_done >= 3 && !job.resolved {
+                job.resolved = true;
+                conflict = Some((job.id, SIM_FILES[job.current].0));
+            } else if job.bytes_done >= job.bytes_total {
+                finished = Some((job.kind, job.files_total));
+            }
+        } else {
+            self.sim.running = false;
+            return;
+        }
+        if let Some((job_id, file)) = conflict {
+            self.sim.dialog = Some(SimDialog::Conflict { job_id, file });
+            self.sim.status = format!("конфликт: {file}");
+            self.sim.running = false;
+        }
+        if let Some((kind, files)) = finished {
+            self.sim.queue.remove(0);
+            self.sim.completed += 1;
+            self.sim.status = format!("готово: {} · {files} файлов", kind.title());
+            if self.sim.queue.is_empty() {
+                self.sim.running = false;
+            }
+        }
+    }
+
+    fn resolve_conflict(&mut self, overwrite: bool, cx: &mut Context<Self>) {
+        if let Some(SimDialog::Conflict { file, .. }) = self.sim.dialog.take() {
+            self.sim.status = if overwrite {
+                format!("заменено: {file}")
+            } else {
+                format!("пропущено: {file}")
+            };
+            self.ensure_sim_task(cx);
+            cx.notify();
+        }
+    }
+
+    fn cancel_conflict(&mut self, cx: &mut Context<Self>) {
+        if let Some(SimDialog::Conflict { job_id, .. }) = self.sim.dialog.take() {
+            self.sim.queue.retain(|job| job.id != job_id);
+            self.sim.status = "отменено".to_string();
+            if self.sim.queue.is_empty() {
+                self.sim.running = false;
+            } else {
+                self.ensure_sim_task(cx);
+            }
+            cx.notify();
+        }
+    }
+
+    fn toggle_pause(&mut self, cx: &mut Context<Self>) {
+        let paused = if let Some(job) = self.sim.queue.first_mut() {
+            job.paused = !job.paused;
+            job.paused
+        } else {
+            return;
+        };
+        self.sim.status = if paused {
+            "пауза".to_string()
+        } else {
+            "продолжение".to_string()
+        };
+        if paused {
+            self.sim.running = false;
+        } else {
+            self.ensure_sim_task(cx);
+        }
+        cx.notify();
+    }
+
+    fn stop_sim(&mut self, cx: &mut Context<Self>) {
+        if self.sim.queue.is_empty() {
+            return;
+        }
+        self.sim.queue.remove(0);
+        self.sim.status = "остановлено".to_string();
+        if self.sim.queue.is_empty() {
+            self.sim.running = false;
+        } else {
+            self.ensure_sim_task(cx);
+        }
+        cx.notify();
+    }
+
+    fn sim_layer(&self, palette: &Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let card = match self.sim.dialog.clone()? {
+            SimDialog::Transfer { moving } => self.transfer_dialog(palette, cx, moving),
+            SimDialog::Conflict { file, .. } => self.conflict_dialog(palette, cx, file),
+            SimDialog::Delete => self.delete_dialog(palette, cx),
+        };
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .p(px(8.))
+                .occlude()
+                .bg(Hsla {
+                    a: 0.45,
+                    ..palette.window
+                })
+                .child(card)
+                .into_any_element(),
+        )
+    }
+
+    fn transfer_dialog(
+        &self,
+        palette: &Palette,
+        cx: &mut Context<Self>,
+        moving: bool,
+    ) -> gpui_kit::Div {
+        let title = if moving { "Переместить" } else { "Копировать" };
+        div()
+            .w(px(460.))
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .bg(palette.panel)
+            .border_1()
+            .border_color(palette.border)
+            .rounded(px(RADIUS_SURFACE))
+            .child(self.tn_dialog_header(title, palette))
+            .child(
+                v_flex()
+                    .gap(px(4.))
+                    .p(px(6.))
+                    .child(
+                        div()
+                            .text_color(palette.text)
+                            .child(format!("{title} «dropdown.rs» в каталог:")),
+                    )
+                    .child(Input::new(&self.sim_path).small().w_full())
+                    .child(
+                        div()
+                            .text_color(palette.text_muted)
+                            .child("Кнопка запускает симуляцию; её можно ставить на паузу и в очередь."),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .w_full()
+                    .justify_end()
+                    .gap(px(4.))
+                    .p(px(4.))
+                    .bg(palette.chrome)
+                    .border_t_1()
+                    .border_color(palette.border)
+                    .child(
+                        self.sim_button(if moving { "sim-move" } else { "sim-copy" }, title)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.start_sim(
+                                    if moving { SimKind::Move } else { SimKind::Copy },
+                                    cx,
+                                );
+                            })),
+                    )
+                    .child(
+                        self.sim_button("sim-transfer-cancel", "Отмена")
+                            .on_click(cx.listener(|this, _, _, cx| this.close_sim_dialog(cx))),
+                    ),
+            )
+    }
+
+    fn conflict_dialog(
+        &self,
+        palette: &Palette,
+        cx: &mut Context<Self>,
+        file: &'static str,
+    ) -> gpui_kit::Div {
+        div()
+            .w(px(460.))
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .bg(palette.panel)
+            .border_1()
+            .border_color(palette.border)
+            .rounded(px(RADIUS_SURFACE))
+            .child(self.tn_dialog_header("Имя уже занято", palette))
+            .child(
+                v_flex()
+                    .gap(px(4.))
+                    .p(px(6.))
+                    .child(
+                        div()
+                            .text_color(palette.text)
+                            .child(format!("Заменить «{file}»?")),
+                    )
+                    .child(
+                        div()
+                            .text_color(palette.text_muted)
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .child(format!("D:\\Backup\\Total-Navigator\\{file}")),
+                    )
+                    .child(
+                        div()
+                            .text_color(palette.text_muted)
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .child(format!("Источник: C:\\vibecode\\Total-Navigator\\{file}")),
+                    )
+                    .child(
+                        div()
+                            .text_color(palette.text_muted)
+                            .child("Файл изменён: 02.12.2026 11:20"),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .w_full()
+                    .justify_end()
+                    .gap(px(4.))
+                    .p(px(4.))
+                    .bg(palette.chrome)
+                    .border_t_1()
+                    .border_color(palette.border)
+                    .child(
+                        self.sim_button("sim-overwrite", "Заменить")
+                            .danger()
+                            .on_click(cx.listener(|this, _, _, cx| this.resolve_conflict(true, cx))),
+                    )
+                    .child(
+                        self.sim_button("sim-skip", "Пропустить")
+                            .on_click(cx.listener(|this, _, _, cx| this.resolve_conflict(false, cx))),
+                    )
+                    .child(
+                        self.sim_button("sim-conflict-cancel", "Отмена")
+                            .on_click(cx.listener(|this, _, _, cx| this.cancel_conflict(cx))),
+                    ),
+            )
+    }
+
+    fn delete_dialog(&self, palette: &Palette, cx: &mut Context<Self>) -> gpui_kit::Div {
+        div()
+            .w(px(460.))
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .bg(palette.panel)
+            .border_1()
+            .border_color(palette.border)
+            .rounded(px(RADIUS_SURFACE))
+            .child(self.tn_dialog_header("Удаление", palette))
+            .child(
+                v_flex()
+                    .gap(px(4.))
+                    .p(px(6.))
+                    .child(div().text_color(palette.text).child("Удалить 3 элемента?"))
+                    .child(
+                        div()
+                            .text_color(palette.text_muted)
+                            .child("Корзина не подключена: удаление навсегда."),
+                    )
+                    .child(
+                        div()
+                            .text_color(palette.text_muted)
+                            .child("dropdown.rs · dialog.rs · shell.rs"),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .w_full()
+                    .justify_end()
+                    .gap(px(4.))
+                    .p(px(4.))
+                    .bg(palette.chrome)
+                    .border_t_1()
+                    .border_color(palette.border)
+                    .child(
+                        self.sim_button("sim-delete", "Удалить")
+                            .danger()
+                            .on_click(cx.listener(|this, _, _, cx| this.start_sim(SimKind::Delete, cx))),
+                    )
+                    .child(
+                        self.sim_button("sim-delete-cancel", "Отмена")
+                            .on_click(cx.listener(|this, _, _, cx| this.close_sim_dialog(cx))),
+                    ),
             )
     }
 
@@ -2778,6 +3927,67 @@ mod ui_tests {
             assert!(window.try_find("dialog-cancel").is_none(), "Отмена closes the dialog");
         })
         .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn lists_operations_run_to_a_conflict_and_finish(cx: &mut TestAppContext) {
+        let (handle, checker) = open(cx);
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("sim-launch-copy", cx);
+            window.render_frame(cx);
+            assert!(
+                window.try_find("sim-copy").is_some(),
+                "F5 opens the transfer dialog"
+            );
+            window.click("sim-copy", cx);
+            window.render_frame(cx);
+            assert!(
+                window.try_find("tn-copy-stop").is_some(),
+                "accepted transfer starts the job"
+            );
+        })
+        .unwrap();
+
+        // The timer loop is GPUI's; the steps are ours, so drive them directly.
+        cx.update(|cx| {
+            checker.update(cx, |this, cx| {
+                for _ in 0..15 {
+                    this.sim_tick();
+                }
+                cx.notify();
+            })
+        });
+        let (files_done, conflict) = cx.update(|cx| {
+            let checker = checker.read(cx);
+            (
+                checker.sim.queue.first().map(|job| job.files_done),
+                matches!(checker.sim.dialog, Some(SimDialog::Conflict { .. })),
+            )
+        });
+        assert_eq!(files_done, Some(3), "three files copied before the conflict");
+        assert!(conflict, "the conflict dialog stops the job");
+
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("sim-skip", cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        cx.update(|cx| {
+            checker.update(cx, |this, cx| {
+                for _ in 0..45 {
+                    this.sim_tick();
+                }
+                cx.notify();
+            })
+        });
+        let (queue, completed) = cx.update(|cx| {
+            let checker = checker.read(cx);
+            (checker.sim.queue.len(), checker.sim.completed)
+        });
+        assert_eq!(queue, 0, "the job leaves the queue after the last file");
+        assert_eq!(completed, 1, "the finished job is counted");
     }
 
     #[gpui_kit::test]
