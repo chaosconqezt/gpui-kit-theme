@@ -31,11 +31,11 @@ pub const PANE_HEADER_HEIGHT_REMS: f32 = 2.1875;
 /// [`PANE_HEADER_HEIGHT_REMS`] as a GPUI length token.
 pub const PANE_HEADER_HEIGHT: Rems = rems(PANE_HEADER_HEIGHT_REMS);
 
-/// Width of the vertical mark strip. The strip is the non-color duplicate of
-/// the mark tone, so a color-blind user still sees the marked row.
+/// Legacy vertical mark-strip width, retained for existing role consumers.
+/// The opt-in [`crate::list`] appearance does not draw a mark strip.
 pub const MARK_BAR: Pixels = px(3.0);
 
-/// Marker slot: the 3 px strip plus a 6 px gap before the row content.
+/// Legacy marker slot: the 3 px strip plus a 6 px gap before the row content.
 pub const MARK_SLOT: Pixels = px(9.0);
 
 /// Width of the accent bar that marks the row under the cursor.
@@ -56,6 +56,34 @@ pub const RADIUS_SURFACE: f32 = 6.0;
 /// bar round the same corners the OS clips, and the 1px window border
 /// survives the arc.
 pub const RADIUS_WINDOW: f32 = 8.0;
+
+/// Height of the family's determinate progress track.
+pub const PROGRESS_BAR_HEIGHT: Pixels = px(10.);
+
+/// Width of the stand's general text actions, following the font scale.
+/// Dialog actions use [`DIALOG_BUTTON_WIDTH`] instead.
+pub const ACTION_BUTTON_WIDTH: Rems = rems(10.5);
+
+/// Width of a standard dialog action button, in logical pixels.
+pub const DIALOG_BUTTON_WIDTH: Pixels = px(112.);
+
+/// Width of an ordinary modal card before it is constrained by its parent.
+pub const DIALOG_WIDTH: Pixels = px(480.);
+
+/// Width of a wider modal card, for example a comparison or a key list.
+pub const DIALOG_WIDE_WIDTH: Pixels = px(720.);
+
+/// Maximum natural height of a dialog's scrolling body.
+pub const DIALOG_BODY_MAX_HEIGHT: Pixels = px(420.);
+
+/// Horizontal inset of the dialog caption, body and action strip.
+pub const DIALOG_PAD_X: Pixels = px(6.);
+
+/// Vertical inset of the dialog body and action strip.
+pub const DIALOG_PAD_Y: Pixels = px(4.);
+
+/// Space between the window edge and a modal card.
+pub const DIALOG_OVERLAY_PAD: Pixels = px(4.);
 
 /// Desktop restraint: keyboard focus is a tinted border, not an outer glow.
 pub const FOCUS_RING: bool = false;

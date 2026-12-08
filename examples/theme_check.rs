@@ -9,18 +9,25 @@
 //! the family documents supply the other half. There are no per-application
 //! palettes — every family member paints this same theme.
 
-use std::time::Duration;
-
-use gpui_kit::test::TestSupportExt as _;
+#[path = "theme_check/keys.rs"]
+mod keys;
+#[path = "theme_check/mock.rs"]
+mod mock;
+#[path = "theme_check/scroll.rs"]
+mod scroll;
+#[path = "theme_check/text_window.rs"]
+mod text_window;
+#[path = "theme_check/tn_view.rs"]
+mod tn_view;
 
 use gpui_kit::component::{
-    Disableable as _, Icon, IconName, Sizable as _, TitleBar, WindowExt as _,
+    Disableable as _, FocusableExt as _, Icon, IconName, Sizable as _, TitleBar, WindowExt as _,
     alert::Alert,
     button::{Button, ButtonVariants as _},
     checkbox::Checkbox,
     dialog::DialogFooter,
     h_flex,
-    input::{Input, InputState},
+    input::{Input, InputEvent, InputState},
     menu::PopupMenu,
     radio::RadioGroup,
     switch::Switch,
@@ -28,40 +35,43 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, DismissEvent,
-    Entity, Focusable as _, FontWeight, Hsla,
-    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render, Rems,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window,
-    anchored, deferred, div, px, relative, rems, size,
+    AnyElement, App, AppContext as _, Context, DismissEvent, Entity, FocusHandle, Focusable as _,
+    FontWeight, Hsla, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
+    Render, StatefulInteractiveElement as _, Styled as _, Subscription, Window, anchored, deferred,
+    div, px, size,
 };
 use gpui_kit_theme::{
     Overrides, Palette, TextToken as _, ThemeDocuments, ThemePreference, active_palette, apply,
     checks,
     color::to_hex,
-    embedded_documents,
+    controls, embedded_documents, list,
     roles::{self, RowLook},
     tokens::{
-        BAND_HEIGHT, BAND_HEIGHT_REMS, FOCUS_RING, MARK_BAR, MARK_SLOT, PANE_HEADER_HEIGHT,
-        PANE_HEADER_HEIGHT_REMS, PANE_UNDERLINE, RADIUS_CONTROL, RADIUS_SURFACE, ROW_HEIGHT,
-        ROW_HEIGHT_REMS, SHADOW, TEXT_REMS,
+        ACTION_BUTTON_WIDTH, BAND_HEIGHT, BAND_HEIGHT_REMS, FOCUS_RING, MARK_BAR, MARK_SLOT,
+        PANE_HEADER_HEIGHT, PANE_HEADER_HEIGHT_REMS, PANE_UNDERLINE, RADIUS_CONTROL,
+        RADIUS_SURFACE, ROW_HEIGHT, ROW_HEIGHT_REMS, SHADOW, TEXT_REMS,
     },
 };
 
 fn main() {
+    // Opt-in only: allow manual checks of compact dialogs without changing the
+    // normal checker window's minimum size.
+    let small_window = std::env::args_os().any(|arg| arg == "--small-window");
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
-        .run(|cx| {
+        .run(move |cx| {
             gpui_kit::init(cx);
             let mut titlebar = TitleBar::title_bar_options();
             titlebar.title = Some("Семейная тема — проверка".into());
+            let (initial_size, min_size) = if small_window {
+                (size(px(700.), px(480.)), size(px(320.), px(220.)))
+            } else {
+                (size(px(1280.), px(820.)), size(px(1024.), px(640.)))
+            };
             let options = gpui_kit::WindowOptions {
                 titlebar: Some(titlebar),
-                window_bounds: Some(gpui_kit::WindowBounds::centered(
-                    None,
-                    size(px(1280.), px(820.)),
-                    cx,
-                )),
-                window_min_size: Some(size(px(1024.), px(640.))),
+                window_bounds: Some(gpui_kit::WindowBounds::centered(None, initial_size, cx)),
+                window_min_size: Some(min_size),
                 app_id: Some("gpui-kit-theme-checker".to_string()),
                 // The custom bar owns dragging and double-click, so the
                 // framework must not add a second native title bar.
@@ -101,12 +111,22 @@ gpui_kit::actions!(
     ]
 );
 
-/// Uniform width for standard text buttons across the application.
-const BUTTON_WIDTH: Rems = rems(10.5);
-
-/// Standard compact text button with uniform family width.
-fn app_button(id: &'static str, label: &'static str) -> Button {
-    Button::new(id).small().w(BUTTON_WIDTH).label(label)
+/// Keep the framework's editing behavior while the family frame owns the look.
+fn frameless_input(
+    state: &Entity<InputState>,
+    id: &'static str,
+    label: impl Into<gpui_kit::SharedString>,
+) -> Input {
+    Input::new(state)
+        .id(id)
+        .aria_label(label)
+        .with_size(gpui_kit_theme::CONTROL_SIZE)
+        .appearance(false)
+        .bordered(false)
+        .focus_bordered(false)
+        .focus_ring(false)
+        .w_full()
+        .px_0()
 }
 
 /// The action behind one page entry in the `Вид` menu.
@@ -172,7 +192,13 @@ impl Page {
 fn sample_items(index: usize) -> Vec<&'static str> {
     match index {
         0 => vec!["Новый", "Открыть…", "Сохранить", "Сохранить как…"],
-        1 => vec!["Отменить", "Повторить", "Вырезать", "Копировать", "Вставить"],
+        1 => vec![
+            "Отменить",
+            "Повторить",
+            "Вырезать",
+            "Копировать",
+            "Вставить",
+        ],
         2 => vec!["Панели", "Статус-строка", "Сетка"],
         3 => vec!["Обновить", "Сравнить", "Архив…"],
         4 => vec!["Светлая", "Тёмная", "Системная"],
@@ -201,106 +227,6 @@ fn sample_check_action(index: usize, item: usize) -> Box<dyn gpui_kit::Action> {
     }
 }
 
-/// Симуляция операций на вкладке «Списки»: не картинка, а живая очередь с прогрессом,
-/// паузой, остановкой и конфликтом имени.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum SimKind {
-    Copy,
-    Move,
-    Delete,
-}
-
-impl SimKind {
-    fn title(self) -> &'static str {
-        match self {
-            SimKind::Copy => "копирование",
-            SimKind::Move => "перемещение",
-            SimKind::Delete => "удаление",
-        }
-    }
-}
-
-const SIM_FILES: &[(&str, u64)] = &[
-    ("crates\\tn-ui\\src\\dropdown.rs", 48_200),
-    ("crates\\tn-ui\\src\\dialog.rs", 61_400),
-    ("crates\\tn-shell\\src\\shell.rs", 93_800),
-    ("docs\\UI.md", 27_600),
-    ("docs\\KEYS.md", 19_300),
-    ("AGENTS.md", 15_100),
-    ("README.md", 8_400),
-    ("NEW_FINDS.md", 23_300),
-    ("themes\\family-dark.json", 6_700),
-    ("themes\\family-light.json", 6_700),
-    ("Cargo.toml", 1_400),
-    ("total-navigator-src-06.zip", 1_200_000),
-];
-const SIM_FILE_BYTES: u64 = 1000;
-const SIM_STEP: u64 = 200;
-const SIM_FILES_TOTAL: u32 = 12;
-
-#[derive(Clone)]
-struct SimJob {
-    id: u64,
-    kind: SimKind,
-    destination: String,
-    files_total: u32,
-    files_done: u32,
-    bytes_total: u64,
-    bytes_done: u64,
-    current: usize,
-    paused: bool,
-    resolved: bool,
-}
-
-impl SimJob {
-    fn new(id: u64, kind: SimKind, destination: String) -> Self {
-        Self {
-            id,
-            kind,
-            destination,
-            files_total: SIM_FILES_TOTAL,
-            files_done: 0,
-            bytes_total: u64::from(SIM_FILES_TOTAL) * SIM_FILE_BYTES,
-            bytes_done: 0,
-            current: 0,
-            paused: false,
-            resolved: false,
-        }
-    }
-
-    fn percent(&self) -> u8 {
-        (self.bytes_done * 100)
-            .checked_div(self.bytes_total)
-            .unwrap_or(0) as u8
-    }
-
-    fn file_percent(&self) -> u8 {
-        ((self.bytes_done % SIM_FILE_BYTES) * 100 / SIM_FILE_BYTES) as u8
-    }
-
-    fn file_name(&self) -> &'static str {
-        SIM_FILES[self.current.min(SIM_FILES.len() - 1)].0
-    }
-}
-
-#[derive(Clone)]
-enum SimDialog {
-    Transfer { moving: bool },
-    Conflict { job_id: u64, file: &'static str },
-    Delete,
-}
-
-#[derive(Default)]
-struct SimState {
-    queue: Vec<SimJob>,
-    next_id: u64,
-    epoch: u64,
-    dialog: Option<SimDialog>,
-    running: bool,
-    completed: usize,
-    status: String,
-}
-
 struct Checker {
     page: Page,
     preference: ThemePreference,
@@ -309,7 +235,9 @@ struct Checker {
     documents: Result<ThemeDocuments, String>,
     filter: Entity<InputState>,
     archive_path: Entity<InputState>,
-    sim_path: Entity<InputState>,
+    family_invalid: Entity<InputState>,
+    family_button_focus: FocusHandle,
+    _family_field_changes: [Subscription; 2],
     include_same: bool,
     only_differences: bool,
     delivery: Option<usize>,
@@ -322,7 +250,7 @@ struct Checker {
     open_menu: Option<usize>,
     menu_popup: Option<Entity<PopupMenu>>,
     _menu_dismiss: Option<Subscription>,
-    sim: SimState,
+    sim: tn_view::SimState,
     _appearance: Subscription,
     _activation: Subscription,
 }
@@ -332,9 +260,19 @@ impl Checker {
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Фильтр по имени"));
         let archive_path =
             cx.new(|cx| InputState::new(window, cx).default_value("D:\\Backup\\2026-12-02"));
-        let sim_path = cx.new(|cx| {
-            InputState::new(window, cx).default_value("D:\\Backup\\Total-Navigator")
+        let family_invalid =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Введите название"));
+        let family_field_changes = [&filter, &family_invalid].map(|field| {
+            cx.subscribe(field, |_: &mut Self, _, event: &InputEvent, cx| {
+                if matches!(
+                    event,
+                    InputEvent::Change | InputEvent::Focus | InputEvent::Blur
+                ) {
+                    cx.notify();
+                }
+            })
         });
+        let sim = tn_view::SimState::new(window, cx);
 
         let weak = cx.entity().downgrade();
         let appearance = window.observe_window_appearance(move |window, cx| {
@@ -363,7 +301,9 @@ impl Checker {
             documents: embedded_documents(),
             filter,
             archive_path,
-            sim_path,
+            family_invalid,
+            family_button_focus: cx.focus_handle(),
+            _family_field_changes: family_field_changes,
             include_same: true,
             only_differences: false,
             delivery: Some(0),
@@ -376,7 +316,7 @@ impl Checker {
             open_menu: None,
             menu_popup: None,
             _menu_dismiss: None,
-            sim: SimState::default(),
+            sim,
             _appearance: appearance,
             _activation: activation,
         };
@@ -452,8 +392,16 @@ impl Checker {
         cx.notify();
     }
 
-    fn set_page(&mut self, page: Page, cx: &mut Context<Self>) {
+    fn set_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        if self.page == Page::Lists && page != Page::Lists && self.sim.dialog_is_open() {
+            self.sim.model.status = "Сначала закройте окно макета".into();
+            cx.notify();
+            return;
+        }
         self.page = page;
+        if page == Page::Lists {
+            self.sim_focus_initial(window, cx);
+        }
         cx.notify();
     }
 
@@ -521,8 +469,6 @@ impl Checker {
             let is_open = self.open_menu == Some(idx);
             let mut item = div()
                 .id(("titlebar-menu", idx))
-                // Registers the row for the headless UI tests; no layout effect.
-                .test_support()
                 .relative()
                 .h(ROW_HEIGHT)
                 .px_2()
@@ -557,12 +503,10 @@ impl Checker {
                 if let Some(popup) = self.menu_popup.as_ref() {
                     item = item.child(
                         div().absolute().left_0().top_full().child(
-                            anchored()
-                                .snap_to_window_with_margin(px(8.))
-                                .child(
-                                    deferred(div().occlude().pt(px(2.)).child(popup.clone()))
-                                        .with_priority(1),
-                                ),
+                            anchored().snap_to_window_with_margin(px(8.)).child(
+                                deferred(div().occlude().pt(px(2.)).child(popup.clone()))
+                                    .with_priority(1),
+                            ),
                         ),
                     );
                 }
@@ -605,8 +549,8 @@ impl Checker {
                     .underline()
                     .small()
                     .selected_index(self.page.index())
-                    .on_click(cx.listener(|this, index, _, cx| {
-                        this.set_page(Page::from_index(*index), cx);
+                    .on_click(cx.listener(|this, index, window, cx| {
+                        this.set_page(Page::from_index(*index), window, cx);
                     }))
                     .children(Page::ALL.iter().map(|page| Tab::new().label(page.label()))),
             )
@@ -657,7 +601,7 @@ impl Checker {
             .child(
                 div()
                     .text_color(if ok { palette.success } else { palette.danger })
-                    .child(format!("Проверки: {passed}/{total}")),
+                    .child(format!("Прежние роли: {passed}/{total}")),
             )
             .child(format!("Строка: {ROW_HEIGHT_REMS:.2} rem"))
     }
@@ -670,9 +614,9 @@ impl Checker {
     ) -> AnyElement {
         match self.page {
             Page::Lists => self.lists_page(palette, window, cx).into_any_element(),
-            Page::Compare => self.compare_page(palette, cx).into_any_element(),
+            Page::Compare => self.compare_page(palette, window, cx).into_any_element(),
             Page::Archive => self.archive_page(palette).into_any_element(),
-            Page::Components => self.components_page(palette, cx).into_any_element(),
+            Page::Components => self.components_page(palette, window, cx).into_any_element(),
             Page::Samples => self.samples_page(window, cx),
             Page::Palette => self.palette_page(palette).into_any_element(),
         }
@@ -681,13 +625,21 @@ impl Checker {
 
 impl Render for Checker {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sim_initialize_focus(window, cx);
         let palette = active_palette(cx);
         // The OS rounds the window corners and draws the window's 1px edge
         // along them (DWM border); the client area only clips its own bands to
         // the same radii, so no square corner sticks out from under the frame.
         let radii = gpui_kit::component::window_corner_radii(window, cx);
-        let root = v_flex()
-            .size_full()
+        let root = v_flex().relative().size_full();
+        // Only the Lists page owns the panel focus scope. Tracking it on the
+        // other pages would make that ancestor compete with their input fields.
+        let root = if self.page == Page::Lists {
+            root.track_focus(&self.sim.focus)
+        } else {
+            root
+        };
+        let root = root
             .bg(palette.window)
             .text_color(palette.text)
             .text_body()
@@ -696,80 +648,88 @@ impl Render for Checker {
             .rounded_bl(radii.bottom_left)
             .rounded_br(radii.bottom_right)
             .overflow_hidden();
-        let mut root = root
-            .on_action(cx.listener(|_, _: &CloseWindow, window, _| window.remove_window()))
-            .on_action(cx.listener(|this, _: &ShowLists, _, cx| this.set_page(Page::Lists, cx)))
-            .on_action(cx.listener(|this, _: &ShowCompare, _, cx| {
-                this.set_page(Page::Compare, cx);
-            }))
-            .on_action(cx.listener(|this, _: &ShowArchive, _, cx| {
-                this.set_page(Page::Archive, cx);
-            }))
-            .on_action(cx.listener(|this, _: &ShowComponents, _, cx| {
-                this.set_page(Page::Components, cx);
-            }))
-            .on_action(cx.listener(|this, _: &ShowSamples, _, cx| {
-                this.set_page(Page::Samples, cx);
-            }))
-            .on_action(cx.listener(|this, _: &ShowPalette, _, cx| {
-                this.set_page(Page::Palette, cx);
-            }))
-            .on_action(cx.listener(|this, _: &SampleFile, _, cx| {
-                this.note_sample_pick(0, cx);
-            }))
-            .on_action(cx.listener(|this, _: &SampleEdit, _, cx| {
-                this.note_sample_pick(1, cx);
-            }))
-            .on_action(cx.listener(|this, _: &SampleView, _, cx| {
-                this.note_sample_pick(2, cx);
-            }))
-            .on_action(cx.listener(|this, _: &SampleRun, _, cx| {
-                this.note_sample_pick(3, cx);
-            }))
-            .on_action(cx.listener(|this, _: &SampleTheme0, _, cx| {
-                this.toggle_sample_check(4, 0, cx);
-            }))
-            .on_action(cx.listener(|this, _: &SampleTheme1, _, cx| {
-                this.toggle_sample_check(4, 1, cx);
-            }))
-            .on_action(cx.listener(|this, _: &SampleTheme2, _, cx| {
-                this.toggle_sample_check(4, 2, cx);
-            }))
-            .on_action(cx.listener(|this, _: &SampleParam0, _, cx| {
-                this.toggle_sample_check(5, 0, cx);
-            }))
-            .on_action(cx.listener(|this, _: &SampleParam1, _, cx| {
-                this.toggle_sample_check(5, 1, cx);
-            }))
-            .on_action(cx.listener(|this, _: &ThemeSystem, window, cx| {
-                this.set_preference(ThemePreference::System, window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &ThemeLight, window, cx| {
-                this.set_preference(ThemePreference::Light, window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &ThemeDark, window, cx| {
-                this.set_preference(ThemePreference::Dark, window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &ThemeGray, window, cx| {
-                this.set_preference(ThemePreference::Gray, window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &AboutTheme, _, cx| {
-                this.set_page(Page::Palette, cx);
-            }))
-            .child(self.title_bar(&palette, window, cx))
-            .child(self.page_tabs(&palette, cx));
+        let mut root =
+            root.on_action(cx.listener(|_, _: &CloseWindow, window, _| window.remove_window()))
+                .on_action(cx.listener(|this, _: &ShowLists, window, cx| {
+                    this.set_page(Page::Lists, window, cx)
+                }))
+                .on_action(cx.listener(|this, _: &ShowCompare, window, cx| {
+                    this.set_page(Page::Compare, window, cx);
+                }))
+                .on_action(cx.listener(|this, _: &ShowArchive, window, cx| {
+                    this.set_page(Page::Archive, window, cx);
+                }))
+                .on_action(cx.listener(|this, _: &ShowComponents, window, cx| {
+                    this.set_page(Page::Components, window, cx);
+                }))
+                .on_action(cx.listener(|this, _: &ShowSamples, window, cx| {
+                    this.set_page(Page::Samples, window, cx);
+                }))
+                .on_action(cx.listener(|this, _: &ShowPalette, window, cx| {
+                    this.set_page(Page::Palette, window, cx);
+                }))
+                .on_action(cx.listener(|this, _: &SampleFile, _, cx| {
+                    this.note_sample_pick(0, cx);
+                }))
+                .on_action(cx.listener(|this, _: &SampleEdit, _, cx| {
+                    this.note_sample_pick(1, cx);
+                }))
+                .on_action(cx.listener(|this, _: &SampleView, _, cx| {
+                    this.note_sample_pick(2, cx);
+                }))
+                .on_action(cx.listener(|this, _: &SampleRun, _, cx| {
+                    this.note_sample_pick(3, cx);
+                }))
+                .on_action(cx.listener(|this, _: &SampleTheme0, _, cx| {
+                    this.toggle_sample_check(4, 0, cx);
+                }))
+                .on_action(cx.listener(|this, _: &SampleTheme1, _, cx| {
+                    this.toggle_sample_check(4, 1, cx);
+                }))
+                .on_action(cx.listener(|this, _: &SampleTheme2, _, cx| {
+                    this.toggle_sample_check(4, 2, cx);
+                }))
+                .on_action(cx.listener(|this, _: &SampleParam0, _, cx| {
+                    this.toggle_sample_check(5, 0, cx);
+                }))
+                .on_action(cx.listener(|this, _: &SampleParam1, _, cx| {
+                    this.toggle_sample_check(5, 1, cx);
+                }))
+                .on_action(cx.listener(|this, _: &ThemeSystem, window, cx| {
+                    this.set_preference(ThemePreference::System, window, cx);
+                }))
+                .on_action(cx.listener(|this, _: &ThemeLight, window, cx| {
+                    this.set_preference(ThemePreference::Light, window, cx);
+                }))
+                .on_action(cx.listener(|this, _: &ThemeDark, window, cx| {
+                    this.set_preference(ThemePreference::Dark, window, cx);
+                }))
+                .on_action(cx.listener(|this, _: &ThemeGray, window, cx| {
+                    this.set_preference(ThemePreference::Gray, window, cx);
+                }))
+                .on_action(cx.listener(|this, _: &AboutTheme, window, cx| {
+                    this.set_page(Page::Palette, window, cx);
+                }))
+                .child(self.title_bar(&palette, window, cx))
+                .child(self.page_tabs(&palette, cx));
 
         if let Some(error) = self.error.clone() {
             root = root.child(Alert::error("theme-apply-error", error).banner());
         }
 
-        root.child(
-            div()
-                .flex_1()
-                .min_h_0()
-                .child(self.page_body(&palette, window, cx)),
-        )
-        .child(self.footer(&palette))
+        let root = root
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .child(self.page_body(&palette, window, cx)),
+            )
+            .child(self.footer(&palette));
+        if self.page == Page::Lists {
+            root.children(self.sim_layer(&palette, window, cx))
+        } else {
+            root
+        }
     }
 }
 
@@ -786,21 +746,9 @@ const fn look(cursor: bool, marked: bool, hover: bool, active: bool) -> RowLook 
     }
 }
 
-// Метрики панели TN: колонки и полоса прокрутки фиксированы, строка списка плотнее
-// общей `ROW_HEIGHT` (в TN — доля токена с полом 18 px).
-const TN_SIZE_WIDTH: f32 = 80.0;
-const TN_DATE_WIDTH: f32 = 118.0;
-const TN_SCROLLBAR_WIDTH: f32 = 10.0;
-const TN_ROW_FRACTION: f32 = 0.78;
-
-fn tn_panel_row(window: &Window) -> f32 {
-    (f32::from(ROW_HEIGHT.to_pixels(window.rem_size())) * TN_ROW_FRACTION)
-        .round()
-        .max(18.0)
-}
-
 #[derive(Clone, Copy)]
 struct SampleRow {
+    id: &'static str,
     name: &'static str,
     size: &'static str,
     date: &'static str,
@@ -808,147 +756,9 @@ struct SampleRow {
     look: RowLook,
 }
 
-const LEFT_ROWS: &[SampleRow] = &[
-    SampleRow {
-        name: "..",
-        size: "",
-        date: "",
-        folder: true,
-        look: look(false, false, false, true),
-    },
-    SampleRow {
-        name: "crates",
-        size: "",
-        date: "02.12.2026 09:14",
-        folder: true,
-        look: look(false, false, false, true),
-    },
-    SampleRow {
-        name: "docs",
-        size: "",
-        date: "01.12.2026 18:40",
-        folder: true,
-        look: look(false, false, false, true),
-    },
-    SampleRow {
-        name: ".agents",
-        size: "",
-        date: "30.11.2026 12:06",
-        folder: true,
-        look: look(false, false, false, true),
-    },
-    SampleRow {
-        name: "Cargo.toml",
-        size: "1,4 КБ",
-        date: "02.12.2026 08:02",
-        folder: false,
-        look: look(false, false, false, true),
-    },
-    SampleRow {
-        name: "Cargo.lock",
-        size: "184 КБ",
-        date: "02.12.2026 08:01",
-        folder: false,
-        look: look(false, false, false, true),
-    },
-    SampleRow {
-        name: "AGENTS.md",
-        size: "14,8 КБ",
-        date: "28.11.2026 21:11",
-        folder: false,
-        look: look(false, true, false, true),
-    },
-    SampleRow {
-        name: "README.md",
-        size: "8,2 КБ",
-        date: "02.12.2026 10:30",
-        folder: false,
-        look: look(true, false, false, true),
-    },
-    SampleRow {
-        name: "NEW_FINDS.md",
-        size: "22,7 КБ",
-        date: "02.12.2026 10:31",
-        folder: false,
-        look: look(false, true, false, true),
-    },
-    SampleRow {
-        name: "total-navigator-src-06.zip",
-        size: "1,2 МБ",
-        date: "01.12.2026 17:55",
-        folder: false,
-        look: look(false, false, false, true),
-    },
-    SampleRow {
-        name: "target",
-        size: "",
-        date: "02.12.2026 10:32",
-        folder: true,
-        look: look(false, false, false, true),
-    },
-];
-
-const RIGHT_ROWS: &[SampleRow] = &[
-    SampleRow {
-        name: "..",
-        size: "",
-        date: "",
-        folder: true,
-        look: look(false, false, false, false),
-    },
-    SampleRow {
-        name: "crates",
-        size: "",
-        date: "02.12.2026 09:14",
-        folder: true,
-        look: look(false, false, false, false),
-    },
-    SampleRow {
-        name: "docs",
-        size: "",
-        date: "01.12.2026 18:40",
-        folder: true,
-        look: look(false, true, false, false),
-    },
-    SampleRow {
-        name: "Cargo.toml",
-        size: "1,4 КБ",
-        date: "02.12.2026 08:02",
-        folder: false,
-        look: look(false, false, false, false),
-    },
-    SampleRow {
-        name: "README.md",
-        size: "14,6 КБ",
-        date: "27.11.2026 19:04",
-        folder: false,
-        look: look(false, true, false, false),
-    },
-    SampleRow {
-        name: "total-navigator-src-06.zip",
-        size: "1,2 МБ",
-        date: "02.12.2026 10:30",
-        folder: false,
-        look: look(true, false, false, false),
-    },
-    SampleRow {
-        name: "PLAN.md",
-        size: "6,1 КБ",
-        date: "02.12.2026 10:29",
-        folder: false,
-        look: look(false, false, false, false),
-    },
-    SampleRow {
-        name: "target",
-        size: "",
-        date: "02.12.2026 10:32",
-        folder: true,
-        look: look(false, false, false, false),
-    },
-];
-
 const STATE_ROWS: &[SampleRow] = &[
     SampleRow {
+        id: "family-row-normal",
         name: "normal — обычная строка",
         size: "12,4 КБ",
         date: "02.12.2026 11:00",
@@ -956,6 +766,7 @@ const STATE_ROWS: &[SampleRow] = &[
         look: look(false, false, false, true),
     },
     SampleRow {
+        id: "family-row-hover",
         name: "hover — курсор мыши",
         size: "8,1 КБ",
         date: "02.12.2026 11:01",
@@ -963,58 +774,54 @@ const STATE_ROWS: &[SampleRow] = &[
         look: look(false, false, true, true),
     },
     SampleRow {
-        name: "marked — отметка",
+        id: "family-row-marked",
+        name: "marked — отметка без курсора",
         size: "22,7 КБ",
         date: "02.12.2026 11:02",
         folder: false,
         look: look(false, true, false, true),
     },
     SampleRow {
-        name: "cursor_inactive — курсор в неактивной панели",
+        id: "family-row-marked-hover",
+        name: "marked + hover — отметка и наведение",
+        size: "22,7 КБ",
+        date: "02.12.2026 11:02",
+        folder: false,
+        look: look(false, true, true, true),
+    },
+    SampleRow {
+        id: "family-row-inactive",
+        name: "cursor_inactive — неактивная панель",
         size: "3,9 КБ",
         date: "02.12.2026 11:03",
         folder: false,
         look: look(true, false, false, false),
     },
     SampleRow {
-        name: "cursor_active — курсор и отметка",
+        id: "family-row-inactive-marked",
+        name: "cursor_inactive + marked — отметка под курсором",
+        size: "3,9 КБ",
+        date: "02.12.2026 11:03",
+        folder: false,
+        look: look(true, true, false, false),
+    },
+    SampleRow {
+        id: "family-row-active",
+        name: "cursor_active — активная панель",
+        size: "5,6 КБ",
+        date: "02.12.2026 11:04",
+        folder: false,
+        look: look(true, false, false, true),
+    },
+    SampleRow {
+        id: "family-row-active-marked",
+        name: "cursor_active + marked — отметка под курсором",
         size: "5,6 КБ",
         date: "02.12.2026 11:04",
         folder: false,
         look: look(true, true, false, true),
     },
 ];
-
-/// Путь панели как в TN: сегменты кликабельны, разделитель — сам `\`, без веб-чипсов.
-fn breadcrumb(path: &'static str, palette: &Palette) -> Vec<AnyElement> {
-    let mut items = Vec::new();
-    for (index, segment) in path.split('\\').filter(|s| !s.is_empty()).enumerate() {
-        if index > 1 {
-            items.push(
-                div()
-                    .flex_none()
-                    .text_color(palette.text_muted)
-                    .child("\\")
-                    .into_any_element(),
-            );
-        }
-        let label = if index == 0 {
-            format!("{segment}:\\")
-        } else {
-            segment.to_string()
-        };
-        items.push(
-            div()
-                .min_w(px(0.))
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .child(label)
-                .into_any_element(),
-        );
-    }
-    items
-}
 
 fn separator(palette: &Palette) -> impl IntoElement {
     div()
@@ -1039,10 +846,9 @@ fn hint(text: impl Into<String>, palette: &Palette) -> impl IntoElement {
 
 impl Checker {
     fn sample_row(&self, row: &SampleRow, palette: &Palette) -> impl IntoElement {
-        let fill = roles::row_background(row.look, palette);
-        let text = roles::row_foreground(row.look, palette);
-        let name = roles::row_name_foreground(row.look, palette);
-        let mark = roles::mark_bar(row.look, palette);
+        let fill = list::row_background(row.look, palette);
+        let text = list::row_foreground(row.look, palette);
+        let name = list::row_name_foreground(row.look, palette);
         let icon_name = if row.folder {
             IconName::Folder
         } else {
@@ -1061,23 +867,13 @@ impl Checker {
             palette.text_muted
         };
 
-        let mut marker = div()
-            .w(MARK_SLOT)
-            .h_full()
-            .flex()
-            .items_center()
-            .flex_shrink_0();
-        if let Some(color) = mark {
-            marker = marker.child(div().w(MARK_BAR).h_4().bg(color).rounded(px(1.)));
-        }
-
         h_flex()
+            .id(row.id)
             .w_full()
             .h(ROW_HEIGHT)
             .items_center()
-            .pr_2()
+            .px_1()
             .bg(fill)
-            .child(marker)
             .child(
                 h_flex()
                     .flex_1()
@@ -1112,1166 +908,15 @@ impl Checker {
             )
     }
 
-    fn lists_page(
+    fn compare_page(
         &self,
         palette: &Palette,
         window: &Window,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let row = tn_panel_row(window);
-        div()
-            .relative()
-            .size_full()
-            .child(
-                v_flex()
-                    .size_full()
-                    .min_h_0()
-                    .flex_col()
-                    .bg(palette.content)
-                    .child(
-                        h_flex()
-                            .flex_1()
-                            .min_h_0()
-                            .child(self.tn_pane(
-                                palette,
-                                true,
-                                LEFT_ROWS,
-                                "C:\\vibecode\\Total-Navigator",
-                                "C:",
-                                row,
-                            ))
-                            .child(separator(palette))
-                            .child(self.tn_pane(
-                                palette,
-                                false,
-                                RIGHT_ROWS,
-                                "D:\\Backup\\Total-Navigator",
-                                "D:",
-                                row,
-                            )),
-                    )
-                    .child(self.tn_summaries(palette))
-                    .child(self.tn_status_line(palette))
-                    .child(self.tn_key_bar(palette, cx))
-                    .child(self.operations_strip(palette, cx)),
-            )
-            .children(self.sim_layer(palette, cx))
-    }
-
-    /// Одна панель в нынешнем виде TN: вкладки, путь, колонки, строки и своя полоса прокрутки.
-    fn tn_pane(
-        &self,
-        palette: &Palette,
-        active: bool,
-        rows: &'static [SampleRow],
-        path: &'static str,
-        drive: &'static str,
-        row_height: f32,
-    ) -> impl IntoElement {
-        let (tabs, filter): (&[&'static str], Option<&'static str>) = if active {
-            (&["Total-Navigator", "gpui-kit-theme"], None)
-        } else {
-            (&["Backup"], Some("*.md"))
-        };
-        v_flex()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .overflow_hidden()
-            .bg(palette.content)
-            .child(self.tn_tabs(palette, tabs))
-            .child(self.tn_pane_header(palette, active, drive, path))
-            .child(self.tn_columns(palette, row_height))
-            .children(filter.map(|mask| self.tn_filter_bar(palette, mask, row_height)))
-            .child(
-                h_flex()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_h_0()
-                            .justify_start()
-                            .overflow_hidden()
-                            .children(rows.iter().map(|row| self.tn_row(row, palette, row_height))),
-                    )
-                    .child(self.tn_scrollbar(palette)),
-            )
-    }
-
-    fn tn_tabs(&self, palette: &Palette, labels: &[&'static str]) -> impl IntoElement {
-        let mut bar = h_flex()
-            .w_full()
-            .h(ROW_HEIGHT)
-            .items_center()
-            .overflow_hidden()
-            .bg(palette.chrome)
-            .border_b_1()
-            .border_color(palette.border);
-        for (index, label) in labels.iter().enumerate() {
-            let selected = index == 0;
-            bar = bar.child(
-                h_flex()
-                    .flex_none()
-                    .h_full()
-                    .items_center()
-                    .px_2()
-                    .bg(if selected {
-                        palette.panel
-                    } else {
-                        palette.chrome
-                    })
-                    .border_r_1()
-                    .border_t_1()
-                    .border_color(if selected {
-                        palette.accent
-                    } else {
-                        palette.border
-                    })
-                    .text_color(if selected {
-                        palette.text
-                    } else {
-                        palette.text_muted
-                    })
-                    .child(*label),
-            );
-        }
-        bar.child(
-            div()
-                .flex_none()
-                .px_2()
-                .text_color(palette.text_muted)
-                .child("+"),
-        )
-    }
-
-    fn tn_pane_header(
-        &self,
-        palette: &Palette,
-        active: bool,
-        drive: &'static str,
-        path: &'static str,
-    ) -> impl IntoElement {
-        h_flex()
-            .w_full()
-            .h(ROW_HEIGHT)
-            .items_center()
-            .gap_2()
-            .pr_2()
-            .bg(palette.chrome)
-            .text_color(if active {
-                palette.text
-            } else {
-                palette.text_muted
-            })
-            .border_b(PANE_UNDERLINE)
-            .border_color(if active {
-                palette.accent
-            } else {
-                palette.chrome
-            })
-            .child(
-                h_flex()
-                    .flex_none()
-                    .h_full()
-                    .items_center()
-                    .px_2()
-                    .border_r_1()
-                    .border_color(palette.border)
-                    .child(drive),
-            )
-            .child(
-                h_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .items_center()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .children(breadcrumb(path, palette)),
-            )
-    }
-
-    fn tn_columns(&self, palette: &Palette, row_height: f32) -> impl IntoElement {
-        h_flex()
-            .w_full()
-            .h(px(row_height))
-            .items_center()
-            .px_1()
-            .bg(palette.chrome)
-            .text_color(palette.text_muted)
-            .child(
-                h_flex()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .items_center()
-                    .gap_0p5()
-                    .pl(px(row_height + 2.0))
-                    .text_color(palette.accent)
-                    .child(div().overflow_hidden().whitespace_nowrap().child("Имя"))
-                    .child(
-                        div()
-                            .w(px(14.))
-                            .flex_none()
-                            .flex()
-                            .justify_center()
-                            .child("↑"),
-                    ),
-            )
-            .child(
-                h_flex()
-                    .w(px(TN_SIZE_WIDTH))
-                    .flex_none()
-                    .h_full()
-                    .items_center()
-                    .justify_end()
-                    .pr_2()
-                    .border_l_1()
-                    .border_color(palette.border)
-                    .child("Размер"),
-            )
-            .child(
-                h_flex()
-                    .w(px(TN_DATE_WIDTH))
-                    .flex_none()
-                    .h_full()
-                    .items_center()
-                    .pl_1()
-                    .border_l_1()
-                    .border_color(palette.border)
-                    .child("Дата"),
-            )
-    }
-
-    fn tn_filter_bar(
-        &self,
-        palette: &Palette,
-        mask: &'static str,
-        row_height: f32,
-    ) -> impl IntoElement {
-        h_flex()
-            .w_full()
-            .h(px(row_height))
-            .px_1()
-            .items_center()
-            .gap_1()
-            .bg(palette.chrome)
-            .border_b_1()
-            .border_color(palette.border)
-            .text_color(palette.text_muted)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .child(format!("Фильтр: {mask} · показано 3 из 8")),
-            )
-            .child(Icon::new(IconName::Close).small())
-    }
-
-    fn tn_row(&self, row: &SampleRow, palette: &Palette, row_height: f32) -> AnyElement {
-        let look = row.look;
-        let name = if row.name == ".." && !look.cursor {
-            palette.text_muted
-        } else {
-            roles::row_name_foreground(look, palette)
-        };
-        let body = if look.cursor {
-            roles::row_foreground(look, palette)
-        } else {
-            palette.text_muted
-        };
-        let icon = match row.name {
-            ".." => IconName::ArrowUp,
-            _ if row.folder => IconName::Folder,
-            _ => IconName::File,
-        };
-        let icon_color = if look.cursor {
-            name
-        } else if row.name == ".." {
-            palette.text_muted
-        } else if row.folder {
-            roles::folder_icon(palette)
-        } else {
-            roles::file_icon(palette)
-        };
-        let mut line = h_flex().w_full().h(px(row_height)).px_1().items_center();
-        if look.cursor {
-            let fill = roles::row_background(look, palette);
-            // В неактивной панели курсор виден, но не спорит с активным (как в TN).
-            line = line.bg(if look.active {
-                fill
-            } else {
-                Hsla {
-                    a: fill.a * 0.35,
-                    ..fill
-                }
-            });
-        }
-        line.child(
-            div()
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .w(px(row_height - 6.0))
-                .h(px(row_height - 6.0))
-                .text_color(icon_color)
-                .child(Icon::new(icon)),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(0.))
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .pl_1()
-                .pr_2()
-                .text_color(name)
-                .child(row.name),
-        )
-        .child(
-            div()
-                .w(px(TN_SIZE_WIDTH))
-                .flex_shrink_0()
-                .flex()
-                .justify_end()
-                .pr_2()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_color(body)
-                .child(row.size),
-        )
-        .child(
-            div()
-                .w(px(TN_DATE_WIDTH))
-                .flex_shrink_0()
-                .pl_1()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_color(body)
-                .child(row.date),
-        )
-        .into_any_element()
-    }
-
-    fn tn_scrollbar(&self, palette: &Palette) -> impl IntoElement {
-        div()
-            .flex()
-            .flex_col()
-            .flex_none()
-            .items_center()
-            .w(px(TN_SCROLLBAR_WIDTH))
-            .self_stretch()
-            .bg(Hsla {
-                a: 0.5,
-                ..palette.border
-            })
-            .child(
-                div()
-                    .w(px(4.))
-                    .h(px(56.))
-                    .mt(px(4.))
-                    .rounded(px(2.))
-                    .bg(palette.text_muted),
-            )
-    }
-
-    fn tn_summaries(&self, palette: &Palette) -> impl IntoElement {
-        h_flex()
-            .w_full()
-            .py_1()
-            .text_color(palette.text_muted)
-            .child(
-                div()
-                    .flex_1()
-                    .flex()
-                    .justify_center()
-                    .child("11 объектов · отмечено 2 · 1,4 МБ"),
-            )
-            .child(
-                div()
-                    .w(px(6.))
-                    .flex()
-                    .justify_center()
-                    .child(div().w(px(1.)).h(px(14.)).bg(palette.border)),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .flex()
-                    .justify_center()
-                    .child(format!(
-                        "{} объектов · отмечено 2 · 512 МБ",
-                        8 + self.sim.completed * SIM_FILES_TOTAL as usize
-                    )),
-            )
-    }
-
-    fn tn_status_line(&self, palette: &Palette) -> impl IntoElement {
-        let (job_line, status) = match self.sim.queue.first() {
-            Some(job) => (
-                format!(
-                    "{} {}/{} · {}%",
-                    job.kind.title(),
-                    job.files_done,
-                    job.files_total,
-                    job.percent()
-                ),
-                if job.paused {
-                    "пауза".to_string()
-                } else {
-                    self.sim.status.clone()
-                },
-            ),
-            None => (
-                "нет операций".to_string(),
-                if self.sim.status.is_empty() {
-                    "F5 / F6 / F8 запускают симуляцию".to_string()
-                } else {
-                    self.sim.status.clone()
-                },
-            ),
-        };
-        h_flex()
-            .w_full()
-            .h(ROW_HEIGHT)
-            .px_2()
-            .items_center()
-            .gap_2()
-            .overflow_hidden()
-            .whitespace_nowrap()
-            .text_color(palette.text_muted)
-            .child(div().text_color(palette.accent).child(job_line))
-            .child("·")
-            .child(status)
-    }
-
-    fn tn_key_bar(&self, palette: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        const LABELS: &[&str] = &[
-            "F3 Просмотр",
-            "F4 Правка",
-            "F5 Копирование",
-            "F6 Перемещение",
-            "F7 Каталог",
-            "F8 Удаление",
-            "F10 Выход",
-        ];
-        let mut bar = h_flex()
-            .w_full()
-            .py_0p5()
-            .bg(palette.chrome)
-            .border_t_1()
-            .border_color(palette.border);
-        for (index, label) in LABELS.iter().enumerate() {
-            let mut cell = div().flex_1().min_w(px(0.));
-            if index + 1 < LABELS.len() {
-                cell = cell.border_r_1().border_color(palette.border);
-            }
-            let mut button = Button::new(format!("tn-fkey-{index}"))
-                .small()
-                .ghost()
-                .w_full()
-                .justify_center()
-                .text_color(palette.text)
-                .label(*label);
-            match index {
-                2 => {
-                    button = button
-                        .on_click(cx.listener(|this, _, _, cx| this.open_transfer(false, cx)));
-                }
-                3 => {
-                    button =
-                        button.on_click(cx.listener(|this, _, _, cx| this.open_transfer(true, cx)));
-                }
-                5 => {
-                    button = button.on_click(cx.listener(|this, _, _, cx| this.open_delete(cx)));
-                }
-                _ => {}
-            }
-            bar = bar.child(cell.child(button));
-        }
-        bar
-    }
-
-    fn operations_strip(&self, palette: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        v_flex()
-            .flex_none()
-            .gap(px(6.))
-            .p(px(8.))
-            .bg(palette.window)
-            .border_t_1()
-            .border_color(palette.border)
-            .child(section_title("Операции и диалоги", palette))
-            .child(
-                h_flex()
-                    .w_full()
-                    .gap(px(8.))
-                    .items_stretch()
-                    .child(self.copy_progress_card(palette, cx))
-                    .child(self.queue_card(palette, cx))
-                    .child(self.launch_card(palette, cx)),
-            )
-    }
-
-    fn operation_card(&self, palette: &Palette) -> gpui_kit::Div {
-        div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_w(px(260.))
-            .overflow_hidden()
-            .bg(palette.panel)
-            .border_1()
-            .border_color(palette.border)
-            .rounded(px(RADIUS_SURFACE))
-    }
-
-    fn tn_dialog_header(&self, title: &'static str, palette: &Palette) -> impl IntoElement {
-        h_flex()
-            .w_full()
-            .h(ROW_HEIGHT)
-            .px_2()
-            .items_center()
-            .justify_between()
-            .bg(palette.chrome)
-            .border_b_1()
-            .border_color(palette.border)
-            .text_color(palette.text)
-            .child(title)
-            .child(
-                Icon::new(IconName::Close)
-                    .small()
-                    .text_color(palette.text_muted),
-            )
-    }
-
-    fn progress_block(
-        &self,
-        palette: &Palette,
-        label: impl Into<String>,
-        percent: u8,
-        fraction: f32,
-    ) -> impl IntoElement {
-        let label = label.into();
-        v_flex()
-            .gap(px(2.))
-            .child(
-                h_flex()
-                    .justify_between()
-                    .text_color(palette.text_muted)
-                    .child(label)
-                    .child(format!("{percent}%")),
-            )
-            .child(
-                div()
-                    .w_full()
-                    .h(px(8.))
-                    .rounded(px(RADIUS_CONTROL))
-                    .bg(palette.chrome)
-                    .border_1()
-                    .border_color(palette.border)
-                    .overflow_hidden()
-                    .child(div().h_full().w(relative(fraction)).bg(palette.accent)),
-            )
-    }
-
-    fn sim_button(&self, id: &'static str, label: &'static str) -> Button {
-        Button::new(id)
-            .small()
-            .w(px(96.))
-            .min_w(px(96.))
-            .justify_center()
-            .label(label)
-    }
-
-    fn copy_progress_card(&self, palette: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let card = self
-            .operation_card(palette)
-            .child(self.tn_dialog_header("Ход операции", palette));
-        let Some(job) = self.sim.queue.first() else {
-            return card
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .gap(px(4.))
-                        .p(px(6.))
-                        .child(
-                            div()
-                                .text_color(palette.text_muted)
-                                .child("Нет запущенных операций."),
-                        )
-                        .child(
-                            div()
-                                .text_color(palette.text_muted)
-                                .child("F5 / F6 / F8 или кнопки справа запускают симуляцию."),
-                        ),
-                )
-                .child(
-                    h_flex()
-                        .w_full()
-                        .justify_end()
-                        .p(px(4.))
-                        .bg(palette.chrome)
-                        .border_t_1()
-                        .border_color(palette.border),
-                );
-        };
-        let percent = job.percent();
-        let file_percent = job.file_percent();
-        let kind = job.kind;
-        let paused = job.paused;
-        card.child(
-            v_flex()
-                .flex_1()
-                .gap(px(4.))
-                .p(px(6.))
-                .child(
-                    div()
-                        .text_color(palette.text_muted)
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .child(format!("{} → {}", kind.title(), job.destination)),
-                )
-                .child(
-                    div()
-                        .text_color(palette.text)
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .child(job.file_name()),
-                )
-                .child(self.progress_block(
-                    palette,
-                    "Текущий файл",
-                    file_percent,
-                    f32::from(file_percent) / 100.0,
-                ))
-                .child(self.progress_block(
-                    palette,
-                    format!("Всего: {}/{}", job.files_done, job.files_total),
-                    percent,
-                    f32::from(percent) / 100.0,
-                )),
-        )
-        .child(
-            h_flex()
-                .w_full()
-                .justify_end()
-                .gap(px(4.))
-                .p(px(4.))
-                .bg(palette.chrome)
-                .border_t_1()
-                .border_color(palette.border)
-                .child(
-                    self.sim_button("tn-copy-pause", if paused { "Продолжить" } else { "Пауза" })
-                        .on_click(cx.listener(|this, _, _, cx| this.toggle_pause(cx))),
-                )
-                .child(
-                    self.sim_button("tn-copy-stop", "Остановить")
-                        .danger()
-                        .outline()
-                        .on_click(cx.listener(|this, _, _, cx| this.stop_sim(cx))),
-                ),
-        )
-    }
-
-    fn queue_line(
-        &self,
-        palette: &Palette,
-        kind: impl Into<String>,
-        count: impl Into<String>,
-        percent: u8,
-        fraction: f32,
-        running: bool,
-    ) -> impl IntoElement {
-        let kind = kind.into();
-        let count = count.into();
-        v_flex()
-            .gap(px(2.))
-            .child(
-                h_flex()
-                    .justify_between()
-                    .text_color(if running {
-                        palette.text
-                    } else {
-                        palette.text_muted
-                    })
-                    .child(format!("{kind} · {count}"))
-                    .child(if running {
-                        format!("{percent}%")
-                    } else {
-                        "ждёт".to_string()
-                    }),
-            )
-            .child(
-                div()
-                    .w_full()
-                    .h(px(4.))
-                    .rounded(px(2.))
-                    .bg(palette.chrome)
-                    .overflow_hidden()
-                    .child(div().h_full().w(relative(fraction)).bg(if running {
-                        palette.accent
-                    } else {
-                        palette.text_muted
-                    })),
-            )
-    }
-
-    fn queue_card(&self, palette: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut body = v_flex().flex_1().gap(px(5.)).p(px(6.));
-        if self.sim.queue.is_empty() {
-            body = body.child(div().text_color(palette.text_muted).child("Очередь пуста."));
-        } else {
-            for (index, job) in self.sim.queue.iter().enumerate() {
-                let percent = job.percent();
-                body = body.child(self.queue_line(
-                    palette,
-                    job.kind.title(),
-                    format!("{}/{}", job.files_done, job.files_total),
-                    percent,
-                    f32::from(percent) / 100.0,
-                    index == 0 && !job.paused,
-                ));
-            }
-        }
-        self.operation_card(palette)
-            .child(self.tn_dialog_header("Очередь", palette))
-            .child(body)
-            .child(
-                h_flex()
-                    .w_full()
-                    .justify_end()
-                    .gap(px(4.))
-                    .p(px(4.))
-                    .bg(palette.chrome)
-                    .border_t_1()
-                    .border_color(palette.border)
-                    .child(
-                        self.sim_button("tn-queue-pause", "Пауза")
-                            .on_click(cx.listener(|this, _, _, cx| this.toggle_pause(cx))),
-                    )
-                    .child(
-                        self.sim_button("tn-queue-cancel", "Остановить")
-                            .danger()
-                            .outline()
-                            .on_click(cx.listener(|this, _, _, cx| this.stop_sim(cx))),
-                    ),
-            )
-    }
-
-    fn launch_card(&self, palette: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let status = if self.sim.status.is_empty() {
-            "Симуляция ждёт запуска."
-        } else {
-            self.sim.status.as_str()
-        };
-        self.operation_card(palette)
-            .child(self.tn_dialog_header("Запуск", palette))
-            .child(
-                v_flex()
-                    .flex_1()
-                    .gap(px(4.))
-                    .p(px(6.))
-                    .child(
-                        h_flex()
-                            .flex_wrap()
-                            .gap(px(4.))
-                            .child(
-                                self.sim_button("sim-launch-copy", "Копировать").on_click(
-                                    cx.listener(|this, _, _, cx| this.open_transfer(false, cx)),
-                                ),
-                            )
-                            .child(
-                                self.sim_button("sim-launch-move", "Переместить").on_click(
-                                    cx.listener(|this, _, _, cx| this.open_transfer(true, cx)),
-                                ),
-                            )
-                            .child(
-                                self.sim_button("sim-launch-delete", "Удалить")
-                                    .danger()
-                                    .on_click(cx.listener(|this, _, _, cx| this.open_delete(cx))),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_color(palette.text_muted)
-                            .child("Кнопки панели F5 / F6 / F8 делают то же самое."),
-                    )
-                    .child(div().text_color(palette.text).child(status.to_string())),
-            )
-    }
-
-    fn open_transfer(&mut self, moving: bool, cx: &mut Context<Self>) {
-        self.sim.dialog = Some(SimDialog::Transfer { moving });
-        self.sim.running = false;
-        cx.notify();
-    }
-
-    fn open_delete(&mut self, cx: &mut Context<Self>) {
-        self.sim.dialog = Some(SimDialog::Delete);
-        self.sim.running = false;
-        cx.notify();
-    }
-
-    fn close_sim_dialog(&mut self, cx: &mut Context<Self>) {
-        self.sim.dialog = None;
-        if self.sim.queue.first().is_some_and(|job| !job.paused) {
-            self.ensure_sim_task(cx);
-        }
-        cx.notify();
-    }
-
-    fn start_sim(&mut self, kind: SimKind, cx: &mut Context<Self>) {
-        let id = self.sim.next_id;
-        self.sim.next_id += 1;
-        let destination = self.sim_path.read(cx).value().to_string();
-        self.sim.queue.push(SimJob::new(id, kind, destination));
-        self.sim.status = format!("запущено: {}", kind.title());
-        self.sim.dialog = None;
-        self.ensure_sim_task(cx);
-        cx.notify();
-    }
-
-    /// Один цикл на очередь: тикает, пока есть работа; пауза, конфликт и диалог его останавливают.
-    /// `epoch` отличает старый цикл от нового, иначе после «пауза → продолжить» тикали бы два.
-    fn ensure_sim_task(&mut self, cx: &mut Context<Self>) {
-        if self.sim.running {
-            return;
-        }
-        self.sim.running = true;
-        self.sim.epoch += 1;
-        let epoch = self.sim.epoch;
-        cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(120))
-                    .await;
-                let keep = this
-                    .update(cx, |this, cx| {
-                        if this.sim.epoch != epoch {
-                            return false;
-                        }
-                        this.sim_tick();
-                        cx.notify();
-                        this.sim.running && this.sim.epoch == epoch
-                    })
-                    .unwrap_or(false);
-                if !keep {
-                    break;
-                }
-            }
-        })
-        .detach();
-    }
-
-    fn sim_tick(&mut self) {
-        if self.sim.dialog.is_some() {
-            return;
-        }
-        if self.sim.queue.first().is_some_and(|job| job.paused) {
-            self.sim.running = false;
-            return;
-        }
-        let mut conflict = None;
-        let mut finished = None;
-        if let Some(job) = self.sim.queue.first_mut() {
-            job.bytes_done = (job.bytes_done + SIM_STEP).min(job.bytes_total);
-            job.files_done = (job.bytes_done / SIM_FILE_BYTES) as u32;
-            job.current = (job.files_done as usize).min(SIM_FILES.len() - 1);
-            if job.kind != SimKind::Delete && job.files_done >= 3 && !job.resolved {
-                job.resolved = true;
-                conflict = Some((job.id, SIM_FILES[job.current].0));
-            } else if job.bytes_done >= job.bytes_total {
-                finished = Some((job.kind, job.files_total));
-            }
-        } else {
-            self.sim.running = false;
-            return;
-        }
-        if let Some((job_id, file)) = conflict {
-            self.sim.dialog = Some(SimDialog::Conflict { job_id, file });
-            self.sim.status = format!("конфликт: {file}");
-            self.sim.running = false;
-        }
-        if let Some((kind, files)) = finished {
-            self.sim.queue.remove(0);
-            self.sim.completed += 1;
-            self.sim.status = format!("готово: {} · {files} файлов", kind.title());
-            if self.sim.queue.is_empty() {
-                self.sim.running = false;
-            }
-        }
-    }
-
-    fn resolve_conflict(&mut self, overwrite: bool, cx: &mut Context<Self>) {
-        if let Some(SimDialog::Conflict { file, .. }) = self.sim.dialog.take() {
-            self.sim.status = if overwrite {
-                format!("заменено: {file}")
-            } else {
-                format!("пропущено: {file}")
-            };
-            self.ensure_sim_task(cx);
-            cx.notify();
-        }
-    }
-
-    fn cancel_conflict(&mut self, cx: &mut Context<Self>) {
-        if let Some(SimDialog::Conflict { job_id, .. }) = self.sim.dialog.take() {
-            self.sim.queue.retain(|job| job.id != job_id);
-            self.sim.status = "отменено".to_string();
-            if self.sim.queue.is_empty() {
-                self.sim.running = false;
-            } else {
-                self.ensure_sim_task(cx);
-            }
-            cx.notify();
-        }
-    }
-
-    fn toggle_pause(&mut self, cx: &mut Context<Self>) {
-        let paused = if let Some(job) = self.sim.queue.first_mut() {
-            job.paused = !job.paused;
-            job.paused
-        } else {
-            return;
-        };
-        self.sim.status = if paused {
-            "пауза".to_string()
-        } else {
-            "продолжение".to_string()
-        };
-        if paused {
-            self.sim.running = false;
-        } else {
-            self.ensure_sim_task(cx);
-        }
-        cx.notify();
-    }
-
-    fn stop_sim(&mut self, cx: &mut Context<Self>) {
-        if self.sim.queue.is_empty() {
-            return;
-        }
-        self.sim.queue.remove(0);
-        self.sim.status = "остановлено".to_string();
-        if self.sim.queue.is_empty() {
-            self.sim.running = false;
-        } else {
-            self.ensure_sim_task(cx);
-        }
-        cx.notify();
-    }
-
-    fn sim_layer(&self, palette: &Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let card = match self.sim.dialog.clone()? {
-            SimDialog::Transfer { moving } => self.transfer_dialog(palette, cx, moving),
-            SimDialog::Conflict { file, .. } => self.conflict_dialog(palette, cx, file),
-            SimDialog::Delete => self.delete_dialog(palette, cx),
-        };
-        Some(
-            div()
-                .absolute()
-                .inset_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .p(px(8.))
-                .occlude()
-                .bg(Hsla {
-                    a: 0.45,
-                    ..palette.window
-                })
-                .child(card)
-                .into_any_element(),
-        )
-    }
-
-    fn transfer_dialog(
-        &self,
-        palette: &Palette,
-        cx: &mut Context<Self>,
-        moving: bool,
     ) -> gpui_kit::Div {
-        let title = if moving { "Переместить" } else { "Копировать" };
-        div()
-            .w(px(460.))
-            .flex()
-            .flex_col()
-            .overflow_hidden()
-            .bg(palette.panel)
-            .border_1()
-            .border_color(palette.border)
-            .rounded(px(RADIUS_SURFACE))
-            .child(self.tn_dialog_header(title, palette))
-            .child(
-                v_flex()
-                    .gap(px(4.))
-                    .p(px(6.))
-                    .child(
-                        div()
-                            .text_color(palette.text)
-                            .child(format!("{title} «dropdown.rs» в каталог:")),
-                    )
-                    .child(Input::new(&self.sim_path).small().w_full())
-                    .child(
-                        div()
-                            .text_color(palette.text_muted)
-                            .child("Кнопка запускает симуляцию; её можно ставить на паузу и в очередь."),
-                    ),
-            )
-            .child(
-                h_flex()
-                    .w_full()
-                    .justify_end()
-                    .gap(px(4.))
-                    .p(px(4.))
-                    .bg(palette.chrome)
-                    .border_t_1()
-                    .border_color(palette.border)
-                    .child(
-                        self.sim_button(if moving { "sim-move" } else { "sim-copy" }, title)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.start_sim(
-                                    if moving { SimKind::Move } else { SimKind::Copy },
-                                    cx,
-                                );
-                            })),
-                    )
-                    .child(
-                        self.sim_button("sim-transfer-cancel", "Отмена")
-                            .on_click(cx.listener(|this, _, _, cx| this.close_sim_dialog(cx))),
-                    ),
-            )
-    }
-
-    fn conflict_dialog(
-        &self,
-        palette: &Palette,
-        cx: &mut Context<Self>,
-        file: &'static str,
-    ) -> gpui_kit::Div {
-        div()
-            .w(px(460.))
-            .flex()
-            .flex_col()
-            .overflow_hidden()
-            .bg(palette.panel)
-            .border_1()
-            .border_color(palette.border)
-            .rounded(px(RADIUS_SURFACE))
-            .child(self.tn_dialog_header("Имя уже занято", palette))
-            .child(
-                v_flex()
-                    .gap(px(4.))
-                    .p(px(6.))
-                    .child(
-                        div()
-                            .text_color(palette.text)
-                            .child(format!("Заменить «{file}»?")),
-                    )
-                    .child(
-                        div()
-                            .text_color(palette.text_muted)
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .child(format!("D:\\Backup\\Total-Navigator\\{file}")),
-                    )
-                    .child(
-                        div()
-                            .text_color(palette.text_muted)
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .child(format!("Источник: C:\\vibecode\\Total-Navigator\\{file}")),
-                    )
-                    .child(
-                        div()
-                            .text_color(palette.text_muted)
-                            .child("Файл изменён: 02.12.2026 11:20"),
-                    ),
-            )
-            .child(
-                h_flex()
-                    .w_full()
-                    .justify_end()
-                    .gap(px(4.))
-                    .p(px(4.))
-                    .bg(palette.chrome)
-                    .border_t_1()
-                    .border_color(palette.border)
-                    .child(
-                        self.sim_button("sim-overwrite", "Заменить")
-                            .danger()
-                            .on_click(cx.listener(|this, _, _, cx| this.resolve_conflict(true, cx))),
-                    )
-                    .child(
-                        self.sim_button("sim-skip", "Пропустить")
-                            .on_click(cx.listener(|this, _, _, cx| this.resolve_conflict(false, cx))),
-                    )
-                    .child(
-                        self.sim_button("sim-conflict-cancel", "Отмена")
-                            .on_click(cx.listener(|this, _, _, cx| this.cancel_conflict(cx))),
-                    ),
-            )
-    }
-
-    fn delete_dialog(&self, palette: &Palette, cx: &mut Context<Self>) -> gpui_kit::Div {
-        div()
-            .w(px(460.))
-            .flex()
-            .flex_col()
-            .overflow_hidden()
-            .bg(palette.panel)
-            .border_1()
-            .border_color(palette.border)
-            .rounded(px(RADIUS_SURFACE))
-            .child(self.tn_dialog_header("Удаление", palette))
-            .child(
-                v_flex()
-                    .gap(px(4.))
-                    .p(px(6.))
-                    .child(div().text_color(palette.text).child("Удалить 3 элемента?"))
-                    .child(
-                        div()
-                            .text_color(palette.text_muted)
-                            .child("Корзина не подключена: удаление навсегда."),
-                    )
-                    .child(
-                        div()
-                            .text_color(palette.text_muted)
-                            .child("dropdown.rs · dialog.rs · shell.rs"),
-                    ),
-            )
-            .child(
-                h_flex()
-                    .w_full()
-                    .justify_end()
-                    .gap(px(4.))
-                    .p(px(4.))
-                    .bg(palette.chrome)
-                    .border_t_1()
-                    .border_color(palette.border)
-                    .child(
-                        self.sim_button("sim-delete", "Удалить")
-                            .danger()
-                            .on_click(cx.listener(|this, _, _, cx| this.start_sim(SimKind::Delete, cx))),
-                    )
-                    .child(
-                        self.sim_button("sim-delete-cancel", "Отмена")
-                            .on_click(cx.listener(|this, _, _, cx| this.close_sim_dialog(cx))),
-                    ),
-            )
-    }
-
-    fn compare_page(&self, palette: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let selection = palette.framework_selection.unwrap_or(palette.row_selected);
+        let filter_focus = self.filter.read(cx).focus_handle(cx).clone();
+        let filter_focused = filter_focus.is_focused(window);
 
         v_flex()
             .size_full()
@@ -2305,8 +950,11 @@ impl Checker {
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child("Сравнение: D:\\Projects → E:\\Backup"),
                             )
-                            .child(app_button("compare-check", "Проверить"))
-                            .child(app_button("compare-sync", "Синхронизировать").primary()),
+                            .child(controls::action_button("compare-check", "Проверить"))
+                            .child(
+                                controls::action_button("compare-sync", "Синхронизировать")
+                                    .primary(),
+                            ),
                     )
                     .child(
                         h_flex()
@@ -2318,7 +966,26 @@ impl Checker {
                             .bg(palette.chrome)
                             .border_b_1()
                             .border_color(palette.border)
-                            .child(Input::new(&self.filter).small().w_64())
+                            .child(
+                                controls::field_frame(
+                                    palette,
+                                    filter_focused,
+                                    false,
+                                    frameless_input(
+                                        &self.filter,
+                                        "compare-filter",
+                                        "Фильтр по имени",
+                                    ),
+                                )
+                                .w_64()
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    move |_, window, cx| {
+                                        window.prevent_default();
+                                        filter_focus.focus(window, cx);
+                                    },
+                                ),
+                            )
                             .child(
                                 Checkbox::new("include-same")
                                     .small()
@@ -2666,9 +1333,9 @@ impl Checker {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child("backup-2026-12-02.7z"),
                     )
-                    .child(app_button("archive-test", "Тест"))
-                    .child(app_button("archive-add", "Добавить"))
-                    .child(app_button("archive-extract", "Извлечь").primary()),
+                    .child(controls::action_button("archive-test", "Тест"))
+                    .child(controls::action_button("archive-add", "Добавить"))
+                    .child(controls::action_button("archive-extract", "Извлечь").primary()),
             )
             .child(
                 h_flex()
@@ -2804,19 +1471,17 @@ impl Checker {
                             .child(hint("62 %", palette)),
                     )
                     .child(
-                        div()
-                            .w_full()
-                            .h_1p5()
-                            .bg(palette.control)
-                            .rounded(px(RADIUS_CONTROL))
-                            .overflow_hidden()
-                            .child(
-                                div()
-                                    .w_40()
-                                    .h_full()
-                                    .bg(palette.accent)
-                                    .rounded(px(RADIUS_CONTROL)),
-                            ),
+                        // This static sample deliberately retains its fixed-width
+                        // fill; it is not a live 62% progress calculation.
+                        controls::progress_track(
+                            div()
+                                .w_40()
+                                .h_full()
+                                .bg(palette.accent)
+                                .rounded(px(RADIUS_CONTROL)),
+                        )
+                        .h_1p5()
+                        .bg(palette.control),
                     ),
             )
             .child(
@@ -2873,12 +1538,7 @@ impl Checker {
             .into_any_element()
     }
 
-    fn sample_card(
-        &self,
-        index: usize,
-        title: &'static str,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn sample_card(&self, index: usize, title: &'static str, cx: &mut Context<Self>) -> AnyElement {
         let palette = active_palette(cx);
         let open = self.sample_open == Some(index);
         let note = if index >= 4 {
@@ -2919,22 +1579,25 @@ impl Checker {
             .border_1()
             .border_color(palette.border)
             .text_color(palette.text)
-            .bg(if open { palette.control_hover } else { palette.control })
+            .bg(if open {
+                palette.control_hover
+            } else {
+                palette.control
+            })
             .child(title)
-            .child(div().text_color(palette.text_muted).child(if open { "▴" } else { "▾" }));
+            .child(
+                div()
+                    .text_color(palette.text_muted)
+                    .child(if open { "▴" } else { "▾" }),
+            );
 
         if open {
             if let Some(popup) = self.sample_popup.as_ref() {
-                button = button.child(
-                    div().absolute().left_0().top_full().child(
-                        anchored()
-                            .snap_to_window_with_margin(px(8.))
-                            .child(
-                                deferred(div().occlude().pt(px(2.)).child(popup.clone()))
-                                    .with_priority(1),
-                            ),
+                button = button.child(div().absolute().left_0().top_full().child(
+                    anchored().snap_to_window_with_margin(px(8.)).child(
+                        deferred(div().occlude().pt(px(2.)).child(popup.clone())).with_priority(1),
                     ),
-                );
+                ));
             }
         }
 
@@ -3019,7 +1682,13 @@ impl Checker {
         cx.notify();
     }
 
-    fn components_page(&self, palette: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
+    fn components_page(
+        &self,
+        palette: &Palette,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let list_report = checks::run_list_rows(palette);
         v_flex()
             .size_full()
             .min_h_0()
@@ -3035,22 +1704,19 @@ impl Checker {
                         h_flex()
                             .items_start()
                             .gap_3()
-                            .child(self.component_fields(palette, cx))
+                            .child(self.component_fields(palette, window, cx))
                             .child(self.component_choices(palette)),
                     )
                     .child(self.component_feedback(palette))
-                    .child(self.rows_section(palette)),
+                    .child(self.rows_section(palette))
+                    .child(self.checks_section(palette, &list_report, "Проверки новых строк")),
             )
     }
 
     fn component_buttons(&self, palette: &Palette) -> impl IntoElement {
-        let card = v_flex()
-            .p_3()
-            .gap_3()
-            .bg(palette.panel)
-            .border_1()
-            .border_color(palette.border)
-            .rounded(px(RADIUS_SURFACE));
+        let focus = self.family_button_focus.clone();
+        let disabled_focus = self.family_button_focus.clone();
+        let card = controls::section_card(palette).gap_3();
 
         card.child(section_title("Кнопки", palette))
             .child(
@@ -3058,60 +1724,157 @@ impl Checker {
                     .flex_wrap()
                     .gap_2()
                     .child(
-                        app_button("c-primary", "Primary")
+                        controls::action_button("c-primary", "Primary")
                             .primary()
                             .on_click(|_, window, cx| open_sample_dialog(window, cx)),
                     )
-                    .child(app_button("c-default", "Default"))
-                    .child(app_button("c-danger", "Danger").danger())
-                    .child(app_button("c-warning", "Warning").warning())
-                    .child(app_button("c-success", "Success").success())
-                    .child(app_button("c-info", "Info").info()),
+                    .child(controls::action_button("c-default", "Default"))
+                    .child(controls::action_button("c-danger", "Danger").danger())
+                    .child(controls::action_button("c-warning", "Warning").warning())
+                    .child(controls::action_button("c-success", "Success").success())
+                    .child(controls::action_button("c-info", "Info").info()),
             )
             .child(
                 h_flex()
                     .flex_wrap()
                     .gap_2()
-                    .child(app_button("c-primary-outline", "Primary outline").primary().outline())
-                    .child(app_button("c-danger-outline", "Danger outline").danger().outline())
-                    .child(app_button("c-ghost", "Ghost").ghost())
-                    .child(app_button("c-text", "Text").text()),
+                    .child(
+                        controls::action_button("c-primary-outline", "Primary outline")
+                            .primary()
+                            .outline(),
+                    )
+                    .child(
+                        controls::action_button("c-danger-outline", "Danger outline")
+                            .danger()
+                            .outline(),
+                    )
+                    .child(controls::action_button("c-ghost", "Ghost").ghost())
+                    .child(controls::action_button("c-text", "Text").text()),
             )
             .child(
                 h_flex()
                     .flex_wrap()
                     .gap_2()
-                    .child(app_button("c-disabled", "Disabled").disabled(true))
-                    .child(app_button("c-loading", "Loading").loading(true))
-                    .child(app_button("c-icon", "С иконкой").icon(IconName::Search))
+                    .child(controls::action_button("c-disabled", "Disabled").disabled(true))
+                    .child(controls::action_button("c-loading", "Loading").loading(true))
+                    .child(controls::action_button("c-icon", "С иконкой").icon(IconName::Search))
                     .child(
                         Button::new("c-icon-only")
                             .small()
                             .ghost()
                             .icon(IconName::Settings2)
+                            .accessibility_label("Настройки")
                             .tooltip("Настройки"),
                     )
                     .child(
-                        app_button("c-dialog", "Диалог…")
+                        controls::action_button("c-dialog", "Диалог…")
                             .outline()
                             .on_click(|_, window, cx| open_sample_dialog(window, cx)),
                     ),
             )
+            .child(section_title("Семейные кнопки", palette))
+            .child(
+                h_flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(
+                        controls::dialog_button("family-primary", "Основная")
+                            .primary()
+                            .on_click(|_, window, cx| open_sample_dialog(window, cx)),
+                    )
+                    .child(controls::dialog_button("family-outline", "Обычная").outline())
+                    .child(controls::dialog_button("family-danger", "Опасная").danger())
+                    .child(
+                        controls::dialog_button("family-disabled", "Неактивна")
+                            .outline()
+                            .disabled(true)
+                            .on_click(move |_, window, cx| disabled_focus.focus(window, cx)),
+                    )
+                    .child(
+                        controls::dialog_button("family-focus", "Фокус")
+                            .outline()
+                            .track_focus(&self.family_button_focus)
+                            .on_click(move |_, window, cx| focus.focus(window, cx)),
+                    )
+                    .child(
+                        controls::text_button("family-text", "По содержимому")
+                            .outline()
+                            .on_click(|_, window, cx| open_sample_dialog(window, cx)),
+                    )
+                    .child(
+                        controls::icon_button("family-icon", IconName::Settings2)
+                            .ghost()
+                            .accessibility_label("Открыть пример диалога")
+                            .tooltip("Открыть пример диалога")
+                            .on_click(|_, window, cx| open_sample_dialog(window, cx)),
+                    )
+                    .child(
+                        controls::icon_button("family-icon-disabled", IconName::Settings2)
+                            .ghost()
+                            .accessibility_label("Настройки недоступны")
+                            .disabled(true)
+                            .on_click(|_, window, cx| open_sample_dialog(window, cx)),
+                    ),
+            )
+            .child(hint(
+                "Нажмите «Фокус» или перейдите к кнопке клавишей Tab.",
+                palette,
+            ))
     }
 
-    fn component_fields(&self, palette: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        v_flex()
+    fn component_fields(
+        &self,
+        palette: &Palette,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let normal_focused = self.filter.read(cx).focus_handle(cx).is_focused(window);
+        let invalid_focused = self
+            .family_invalid
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window);
+        let invalid = self.family_invalid.read(cx).value().trim().is_empty();
+        let invalid_label = if invalid {
+            "Название, ошибка: введите название"
+        } else {
+            "Название"
+        };
+        controls::section_card(palette)
             .flex_1()
             .min_w_0()
-            .p_3()
             .gap_2()
-            .bg(palette.panel)
-            .border_1()
-            .border_color(palette.border)
-            .rounded(px(RADIUS_SURFACE))
             .child(section_title("Поля ввода", palette))
-            .child(Input::new(&self.filter).small())
-            .child(Input::new(&self.archive_path).small().disabled(true))
+            .child("Обычное поле:")
+            .child(controls::field_frame(
+                palette,
+                normal_focused,
+                false,
+                frameless_input(&self.filter, "family-field-normal", "Фильтр по имени"),
+            ))
+            .child("Неактивное поле:")
+            .child(controls::field_frame(
+                palette,
+                false,
+                false,
+                frameless_input(&self.archive_path, "family-field-disabled", "Путь архива")
+                    .disabled(true),
+            ))
+            .child("Обязательное поле:")
+            .child(controls::field_frame(
+                palette,
+                invalid_focused,
+                invalid,
+                frameless_input(&self.family_invalid, "family-field-invalid", invalid_label),
+            ))
+            .children(invalid.then(|| {
+                div()
+                    .id("family-field-error")
+                    .role(gpui_kit::Role::Alert)
+                    .aria_label("Ошибка: введите название")
+                    .text_color(palette.danger)
+                    .child("Ошибка: введите название")
+            }))
             .child(
                 Checkbox::new("field-remember")
                     .small()
@@ -3144,15 +1907,10 @@ impl Checker {
     }
 
     fn component_choices(&self, palette: &Palette) -> impl IntoElement {
-        v_flex()
+        controls::section_card(palette)
             .flex_1()
             .min_w_0()
-            .p_3()
             .gap_2()
-            .bg(palette.panel)
-            .border_1()
-            .border_color(palette.border)
-            .rounded(px(RADIUS_SURFACE))
             .child(section_title("Состояния", palette))
             .child(
                 h_flex()
@@ -3214,19 +1972,43 @@ impl Checker {
     }
 
     fn component_feedback(&self, palette: &Palette) -> impl IntoElement {
-        v_flex()
-            .p_3()
+        controls::section_card(palette)
             .gap_2()
-            .bg(palette.panel)
-            .border_1()
-            .border_color(palette.border)
-            .rounded(px(RADIUS_SURFACE))
             .child(section_title("Слои и обратная связь", palette))
             .child(hint(
                 "Модальный слой открывается кнопкой «Диалог…» в разделе «Кнопки»: \
                  панель, периметр в border и затемнение overlay.",
                 palette,
             ))
+            .child(section_title("Семейная полоса хода", palette))
+            .children(
+                [
+                    ("family-progress-empty", "Начало", 0_u8),
+                    ("family-progress-partial", "В работе", 55_u8),
+                    ("family-progress-complete", "Готово", 100_u8),
+                ]
+                .into_iter()
+                .map(|(id, label, percent)| {
+                    v_flex()
+                        .gap_1()
+                        .child(
+                            h_flex()
+                                .justify_between()
+                                .text_color(palette.text_muted)
+                                .child(label)
+                                .child(format!("{percent}%")),
+                        )
+                        .child(
+                            controls::progress_bar(palette, f32::from(percent) / 100.)
+                                .id(id)
+                                .role(gpui_kit::Role::ProgressIndicator)
+                                .aria_label(label)
+                                .aria_min_numeric_value(0.)
+                                .aria_max_numeric_value(100.)
+                                .aria_numeric_value(f64::from(percent)),
+                        )
+                }),
+            )
             .child(Alert::info(
                 "c-info-alert",
                 "Семейная тема установлена: поверхности и акцент взяты у системы.",
@@ -3242,16 +2024,14 @@ impl Checker {
     }
 
     fn rows_section(&self, palette: &Palette) -> impl IntoElement {
-        v_flex()
-            .p_3()
-            .gap_1()
-            .bg(palette.panel)
-            .border_1()
-            .border_color(palette.border)
-            .rounded(px(RADIUS_SURFACE))
-            .child(section_title("Строки: пять состояний", palette))
+        controls::section_card(palette).gap_1()
+            .child(section_title("Строки: пять состояний и сочетания", palette))
             .child(hint(
-                "Курсор заливает строку акцентом, отметка живёт в имени и полосе; в фокусе — подчёркивание заголовка панели.",
+                "Активный курсор — акцент, неактивный — акцент с прозрачностью 0,35. Отметка вне курсора окрашивает имя, без полоски.",
+                palette,
+            ))
+            .child(hint(
+                "Цвет отметки под курсором задаёт тема; ниже показаны контраст и отличие от обычного имени. Цветовой признак требуется проверить глазами.",
                 palette,
             ))
             .child(
@@ -3266,6 +2046,7 @@ impl Checker {
 
     fn palette_page(&self, palette: &Palette) -> impl IntoElement {
         let report = checks::run(palette);
+        let list_report = checks::run_list_rows(palette);
         let surfaces = [
             ("window", palette.window),
             ("content", palette.content),
@@ -3300,6 +2081,10 @@ impl Checker {
             ("danger", palette.danger),
             ("folder", palette.folder),
             ("mark", palette.mark),
+            (
+                "mark_on_cursor (основа)",
+                palette.mark_on_cursor.unwrap_or(palette.text),
+            ),
         ];
 
         v_flex()
@@ -3318,7 +2103,8 @@ impl Checker {
                     .child(self.palette_section("Поверхности", &surfaces, palette))
                     .child(self.palette_section("Роли", &roles, palette))
                     .child(self.rows_section(palette))
-                    .child(self.checks_section(palette, &report))
+                    .child(self.checks_section(palette, &list_report, "Проверки новых строк"))
+                    .child(self.checks_section(palette, &report, "Прежние проверки ролей"))
                     .child(self.tokens_section(palette)),
             )
     }
@@ -3340,18 +2126,18 @@ impl Checker {
             );
         }
 
-        v_flex()
-            .p_3()
+        controls::section_card(palette)
             .gap_2()
-            .bg(palette.panel)
-            .border_1()
-            .border_color(palette.border)
-            .rounded(px(RADIUS_SURFACE))
             .child(section_title(title, palette))
             .child(rows)
     }
 
-    fn checks_section(&self, palette: &Palette, report: &checks::Report) -> impl IntoElement {
+    fn checks_section(
+        &self,
+        palette: &Palette,
+        report: &checks::Report,
+        title: &'static str,
+    ) -> gpui_kit::Div {
         let mut list = v_flex().gap_0();
         for check in &report.checks {
             let color = if check.ok {
@@ -3390,18 +2176,13 @@ impl Checker {
             );
         }
 
-        v_flex()
-            .p_3()
+        controls::section_card(palette)
             .gap_2()
-            .bg(palette.panel)
-            .border_1()
-            .border_color(palette.border)
-            .rounded(px(RADIUS_SURFACE))
             .child(
                 h_flex()
                     .items_center()
                     .gap_2()
-                    .child(section_title("Проверки", palette))
+                    .child(section_title(title, palette))
                     .child(
                         div()
                             .text_color(if report.ok {
@@ -3424,6 +2205,11 @@ impl Checker {
             ("TEXT", format!("{TEXT_REMS:.3} rem")),
             ("ROW_HEIGHT", format!("{ROW_HEIGHT_REMS:.2} rem")),
             ("BAND_HEIGHT", format!("{BAND_HEIGHT_REMS:.3} rem")),
+            ("ACTION_BUTTON_WIDTH", format!("{ACTION_BUTTON_WIDTH:?}")),
+            (
+                "INACTIVE_CURSOR_OPACITY",
+                format!("{:.2}", list::INACTIVE_CURSOR_OPACITY),
+            ),
             (
                 "PANE_HEADER_HEIGHT",
                 format!("{PANE_HEADER_HEIGHT_REMS:.4} rem"),
@@ -3452,13 +2238,8 @@ impl Checker {
             );
         }
 
-        v_flex()
-            .p_3()
+        controls::section_card(palette)
             .gap_2()
-            .bg(palette.panel)
-            .border_1()
-            .border_color(palette.border)
-            .rounded(px(RADIUS_SURFACE))
             .child(section_title("Токены", palette))
             .child(rows)
     }
@@ -3473,18 +2254,17 @@ fn open_sample_dialog(window: &mut Window, cx: &mut App) {
             .footer(
                 DialogFooter::new()
                     .child(
-                        app_button("dialog-overwrite", "Перезаписать")
+                        controls::dialog_button("dialog-overwrite", "Перезаписать")
                             .danger()
                             .on_click(|_, window, cx| {
                                 window.close_dialog(cx);
                             }),
                     )
-                    .child(
-                        app_button("dialog-cancel", "Отмена")
-                            .on_click(|_, window, cx| {
-                                window.close_dialog(cx);
-                            }),
-                    ),
+                    .child(controls::dialog_button("dialog-cancel", "Отмена").on_click(
+                        |_, window, cx| {
+                            window.close_dialog(cx);
+                        },
+                    )),
             )
     });
 }
@@ -3545,13 +2325,7 @@ fn compare_row(
         palette.content
     };
 
-    h_flex()
-        .w_full()
-        .h(ROW_HEIGHT)
-        .px_2()
-        .items_center()
-        .bg(background)
-        .text_color(palette.text)
+    list::table_row(palette, background)
         .child(div().w(MARK_SLOT).flex_shrink_0())
         .child(
             h_flex()
@@ -3724,13 +2498,7 @@ fn archive_row(
         palette.content
     };
 
-    h_flex()
-        .w_full()
-        .h(ROW_HEIGHT)
-        .px_2()
-        .items_center()
-        .bg(background)
-        .text_color(palette.text)
+    list::table_row(palette, background)
         .child(div().w(MARK_SLOT).flex_shrink_0())
         .child(
             h_flex()
@@ -3817,209 +2585,4 @@ fn swatch(palette: &Palette, name: &'static str, color: Hsla) -> impl IntoElemen
                 .child(div().truncate().text_color(palette.text).child(name))
                 .child(div().text_color(palette.text_muted).child(to_hex(color))),
         )
-}
-
-#[cfg(test)]
-mod ui_tests {
-    use super::*;
-    use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
-    use gpui_kit::{Bounds, MouseButton, Pixels, Point, TestAppContext, WindowBounds, point};
-
-    fn open(cx: &mut TestAppContext) -> (gpui_kit::AnyWindowHandle, Entity<Checker>) {
-        cx.update(gpui_kit::init);
-        let options = gpui_kit::WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-                point(px(0.), px(0.)),
-                size(px(1280.), px(820.)),
-            ))),
-            ..Default::default()
-        };
-        cx.update(|cx| {
-            gpui_kit::open_window(options, cx, |window, cx| {
-                cx.new(|cx| Checker::new(window, cx))
-            })
-        })
-        .expect("open the checker window")
-    }
-
-    fn click(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App, at: Point<Pixels>) {
-        window.pointer_down(at, MouseButton::Left, cx);
-        window.pointer_up(at, MouseButton::Left, cx);
-        window.render_frame(cx);
-    }
-
-    /// Clicks the title-bar menu row `index` (0 Файл, 1 Вид, 2 Тема, 3 Справка).
-    fn click_menu(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App, index: usize) {
-        let at = window.find(("titlebar-menu", index)).bounds().center();
-        click(window, cx, at);
-    }
-
-    /// Clicks the lowest element with `label`: the popup sits below the tab
-    /// strip, so the popup entry is the last one in y order.
-    fn click_label_lowest(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App, label: &str) {
-        let found = window.find_all_by_label(label);
-        let at = found
-            .last()
-            .unwrap_or_else(|| panic!("no element labelled {label}"))
-            .bounds()
-            .center();
-        click(window, cx, at);
-    }
-
-    /// Number of elements carrying `label`: a page name is both a tab and a
-    /// menu entry, so the count shows whether the popup is open.
-    fn label_count(window: &gpui_kit::Window, label: &str) -> usize {
-        window.find_all_by_label(label).len()
-    }
-
-    fn popup_shows(window: &gpui_kit::Window, label: &str) -> bool {
-        label_count(window, label) > 0
-    }
-
-    #[gpui_kit::test]
-    fn theme_menu_offers_gray_and_applies_it(cx: &mut TestAppContext) {
-        let (handle, checker) = open(cx);
-        cx.update_window(handle, |_, window, cx| {
-            window.render_frame(cx);
-            click_menu(window, cx, 2);
-            assert!(popup_shows(window, "Как в системе"), "Тема opens its popup");
-            click_label_lowest(window, cx, "Серая");
-        })
-        .unwrap();
-        cx.run_until_parked();
-        let preference = cx.update(|cx| checker.read(cx).preference);
-        assert!(matches!(preference, ThemePreference::Gray), "Серая applied");
-        cx.update_window(handle, |_, window, cx| {
-            window.render_frame(cx);
-            assert!(!popup_shows(window, "Как в системе"), "menu closes after choice");
-        })
-        .unwrap();
-    }
-
-    #[gpui_kit::test]
-    fn primary_button_opens_the_dialog_and_escape_closes_it(cx: &mut TestAppContext) {
-        let (handle, _checker) = open(cx);
-        cx.update_window(handle, |_, window, cx| {
-            window.render_frame(cx);
-            click_label_lowest(window, cx, "Компоненты");
-            window.render_frame(cx);
-            window.click("c-primary", cx);
-            window.render_frame(cx);
-            assert!(window.try_find("dialog-cancel").is_some(), "Primary opens the dialog");
-            window.press("escape", cx);
-            window.render_frame(cx);
-        })
-        .unwrap();
-        cx.run_until_parked();
-        cx.update_window(handle, |_, window, cx| {
-            window.render_frame(cx);
-            assert!(window.try_find("dialog-cancel").is_none(), "Esc closes the dialog");
-            window.click("c-primary", cx);
-            window.render_frame(cx);
-            assert!(window.try_find("dialog-cancel").is_some(), "dialog reopens");
-            window.click("dialog-cancel", cx);
-            window.render_frame(cx);
-        })
-        .unwrap();
-        cx.run_until_parked();
-        cx.update_window(handle, |_, window, cx| {
-            window.render_frame(cx);
-            assert!(window.try_find("dialog-cancel").is_none(), "Отмена closes the dialog");
-        })
-        .unwrap();
-    }
-
-    #[gpui_kit::test]
-    fn lists_operations_run_to_a_conflict_and_finish(cx: &mut TestAppContext) {
-        let (handle, checker) = open(cx);
-        cx.update_window(handle, |_, window, cx| {
-            window.render_frame(cx);
-            window.click("sim-launch-copy", cx);
-            window.render_frame(cx);
-            assert!(
-                window.try_find("sim-copy").is_some(),
-                "F5 opens the transfer dialog"
-            );
-            window.click("sim-copy", cx);
-            window.render_frame(cx);
-            assert!(
-                window.try_find("tn-copy-stop").is_some(),
-                "accepted transfer starts the job"
-            );
-        })
-        .unwrap();
-
-        // The timer loop is GPUI's; the steps are ours, so drive them directly.
-        cx.update(|cx| {
-            checker.update(cx, |this, cx| {
-                for _ in 0..15 {
-                    this.sim_tick();
-                }
-                cx.notify();
-            })
-        });
-        let (files_done, conflict) = cx.update(|cx| {
-            let checker = checker.read(cx);
-            (
-                checker.sim.queue.first().map(|job| job.files_done),
-                matches!(checker.sim.dialog, Some(SimDialog::Conflict { .. })),
-            )
-        });
-        assert_eq!(files_done, Some(3), "three files copied before the conflict");
-        assert!(conflict, "the conflict dialog stops the job");
-
-        cx.update_window(handle, |_, window, cx| {
-            window.render_frame(cx);
-            window.click("sim-skip", cx);
-            window.render_frame(cx);
-        })
-        .unwrap();
-        cx.update(|cx| {
-            checker.update(cx, |this, cx| {
-                for _ in 0..45 {
-                    this.sim_tick();
-                }
-                cx.notify();
-            })
-        });
-        let (queue, completed) = cx.update(|cx| {
-            let checker = checker.read(cx);
-            (checker.sim.queue.len(), checker.sim.completed)
-        });
-        assert_eq!(queue, 0, "the job leaves the queue after the last file");
-        assert_eq!(completed, 1, "the finished job is counted");
-    }
-
-    #[gpui_kit::test]
-    fn menu_switches_on_hover_toggles_on_click_and_closes_on_escape(cx: &mut TestAppContext) {
-        let (handle, _checker) = open(cx);
-        cx.update_window(handle, |_, window, cx| {
-            window.render_frame(cx);
-            click_menu(window, cx, 2);
-            assert!(popup_shows(window, "Как в системе"));
-
-            // Hover moves the open menu to the neighbour.
-            let view = window.find(("titlebar-menu", 1usize)).bounds().center();
-            window.pointer_move(view, None, cx);
-            window.render_frame(cx);
-            assert!(!popup_shows(window, "Как в системе"), "hover switches menus");
-            assert_eq!(label_count(window, "Анимации"), 2, "Вид lists the pages: tab + entry");
-
-            // A second click on the open row closes it.
-            click_menu(window, cx, 1);
-            assert_eq!(label_count(window, "Анимации"), 1, "second click closes Вид");
-
-            click_menu(window, cx, 2);
-            assert!(popup_shows(window, "Как в системе"));
-            window.press("escape", cx);
-        })
-        .unwrap();
-        // The dismissal is deferred to the next effect cycle, not the key handler.
-        cx.run_until_parked();
-        cx.update_window(handle, |_, window, cx| {
-            window.render_frame(cx);
-            assert!(!popup_shows(window, "Как в системе"), "Esc closes the menu");
-        })
-        .unwrap();
-    }
 }

@@ -172,6 +172,7 @@ fn theme_dump(mode: ThemeMode, accent: Hsla, palette: &Palette) -> Value {
             "danger": to_hex(palette.danger),
             "folder": to_hex(palette.folder),
             "mark": to_hex(palette.mark),
+            "mark_on_cursor": palette.mark_on_cursor.map(to_hex),
         },
         "row": {
             "normal": row_dump(RowLook::default(), palette),

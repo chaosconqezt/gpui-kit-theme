@@ -18,5 +18,6 @@
   "destructive": "#E07A66",
   "danger": "#EF8080",
   "folder": "#979797",
-  "mark": "#00B8CC"
+  "mark": "#00B8CC",
+  "mark_on_cursor": "#EF8080"
 }

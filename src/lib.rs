@@ -7,16 +7,23 @@
 
 pub mod checks;
 pub mod color;
+pub mod controls;
 pub mod custom;
+pub mod dialog;
 pub mod gpui;
 pub mod gray;
+pub mod list;
 pub mod overrides;
 pub mod palette;
 pub mod preferences;
+mod progress_value;
 pub mod roles;
+mod row_logic;
 pub mod system;
 pub mod title_bar;
 pub mod tokens;
+pub mod window;
+mod window_geometry;
 
 use std::path::Path;
 
@@ -33,8 +40,6 @@ pub const EMBEDDED_DARK: &str = include_str!("../themes/family-dark.json");
 
 /// The guaranteed light family fallback compiled into the binary.
 pub const EMBEDDED_LIGHT: &str = include_str!("../themes/family-light.json");
-
-
 
 /// Parses the embedded dark family theme.
 pub fn embedded() -> Result<ThemeConfig, String> {

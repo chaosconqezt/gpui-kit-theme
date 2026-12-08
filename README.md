@@ -2,10 +2,10 @@
 
 Shared design tokens and GPUI Kit theme for the vibe-code desktop apps.
 
-The crate owns the family palette, the compact desktop scale, and the mapping
-onto `gpui_kit::component::theme::ThemeColor`. Application layout metrics
-(columns, pane widths, cards, domain-specific graph colours) stay in the
-applications.
+The crate owns the family palette, the compact desktop scale, common dialog
+primitives, and the mapping onto `gpui_kit::component::theme::ThemeColor`.
+Application-specific layout metrics (columns, pane widths and domain-specific
+graph colours) stay in the applications.
 
 Every family application (Copirust, Total Navigator, 7ruzt) takes its colours,
 type base, density, radii, focus and shadow from this crate. For the mode that
@@ -83,6 +83,95 @@ reads small in an application window. The system font family is used when
 Windows reports an installed one; other platforms keep the built-in sizes.
 The monospace size stays at the framework default: code blocks are not tied to
 the body rem, so a text-scale change does not enlarge every listing twice.
+
+## Family dialog primitives
+
+`controls::dialog_button(id, label)` returns a normal compact `Button` with the
+shared 112 px action width. Callers choose its variant, enabled state, focus
+handle and action. `dialog::{header, card, body, footer, modal_layer}` compose
+the visual shell: the header and action strip are siblings of the bounded,
+scrollable body.
+
+The application keeps a `ScrollHandle` and a unique body ID, builds the contents
+and actions, and passes the actual size of the containing area (normally
+`window.viewport_size()`) to `modal_layer`. The layer is positioned against a
+relative parent that fills that area. Reset the handle when opening a new dialog
+if its scroll position should start at the top. The application also owns the
+modal state, focus, Tab, Escape and dismissal; the visual helpers do not install
+another keyboard handler. The fixed header and footer must themselves fit in
+the available height. See `examples/theme_check/tn_view.rs` and
+`examples/theme_check/text_window.rs` for their use.
+
+`controls::text_button(id, label)` returns a normal text `Button` at
+`CONTROL_SIZE` without setting a width, minimum, maximum, flex policy or
+clipping. The caller chooses the layout, variant, focus, enabled state and
+handler. It does not call the framework's separate `compact()` padding option.
+For a stateful toggle, the caller must also provide its accessible name and
+`toggled` state; those are not inferred from a neighbouring label.
+
+`controls::action_button(id, label)` is the page-action counterpart: its
+`ACTION_BUTTON_WIDTH` is 10.5 rem, preserving the checker's existing
+scale-dependent width on Compare, Archive and Components. The caller still
+supplies variants, focus and actions. Dialog footers instead use the 112 px
+`dialog_button`. Both constructors build on `text_button` and retain their
+respective width and flex policies.
+
+`controls::icon_button(id, icon)` returns a normal icon-only `Button` sized to
+`TOOLBAR_CONTROL`. The caller sets its variant, accessible name, tooltip, focus
+and action. In particular, a glyph alone is not an accessible name.
+
+`controls::section_card(palette)` is a non-modal vertical section with the
+family panel surface, outline, surface radius and `p_3` padding. Width, flex,
+gap, children, focus and actions stay with the caller. The checker uses it for
+its component and palette sections; it does not replace the modal dialog shell.
+
+`controls::field_frame(palette, focused, invalid, child)` draws the field's
+`content` surface and `input` border. Focus uses the accent; an unfocused invalid
+field uses the danger role. Focus takes precedence so it remains visible, so an
+error must also be described in words. The frame is only a visual shell: the
+caller retains `InputState`, focus, input, validation and the enabled state. For
+a Kit `Input`, use `.appearance(false).bordered(false).focus_bordered(false)`
+and `.focus_ring(false)` before putting it in the frame, so it does not draw a
+second outline; import `gpui_kit::component::FocusableExt` for the last method.
+Disable the `Input` itself with `.disabled(true)` when it must reject input.
+Notify the owning view on `InputEvent::Focus` and `Blur` as well as changes so
+the outer border is refreshed. The caller also decides whether clicking the
+frame's padding should focus the input.
+
+`controls::progress_bar(palette, fraction)` draws a `PROGRESS_BAR_HEIGHT` track
+with a bounded `0..=1` fraction; negative/positive infinity go to the nearest
+end and NaN goes to zero. The caller supplies the operation, text, buttons and
+accessible semantics. For meaningful progress, give the returned element a
+stable ID, `Role::ProgressIndicator`, an accessible label and numeric range/value
+matching the bounded fraction. The checker demonstrates the modal progress,
+its compact queue indicator (which retains its smaller geometry and chrome
+surface), and 0%, 55% and 100% samples. For a track with different geometry,
+`controls::progress_track(fill)` supplies only the full-width, clipped, rounded
+track; the caller supplies the fill, height, background and semantics. The
+archive's static packing illustration uses this lower-level helper so its fixed
+fill width remains unchanged; its 62% label is illustrative, not a live value.
+
+The fixed `TITLE_BAR_HEIGHT` is measured in pixels, while `TOOLBAR_CONTROL` uses
+rem and can be taller, especially at a large text scale. The close button uses
+the same geometry as TN; its clipping and hit area in the fixed header still
+need a GUI check on the target platform.
+
+## Child-window placement
+
+`window::child_placement` calculates initial bounds centered within the supplied
+parent bounds and carries the supplied `display_id` through. Its minimum,
+maximum and desired per-edge inset are caller parameters. The maximum limits
+only the initial size, not later resizing. When the parent is smaller than the
+requested minimum, both the calculated bounds and the returned platform minimum
+are reduced to fit; the content must still be usable at that size. Invalid
+bounds or limits return `None` so the caller can choose a platform fallback.
+
+The checker uses this calculation for F3/F4 with a 560×360 minimum, 960×680
+maximum and 32 px inset, while retaining its display-centered fallback when the
+parent geometry is unavailable. The OS or compositor may override positioning,
+scaling or minimum sizes; verify real windows, mixed-DPI monitors and a small
+parent on the target platform. This function does not open a window or obtain
+monitor/work-area bounds.
 
 ## Overrides
 
@@ -215,39 +304,61 @@ let selected = gpui_kit_theme::roles::selection_background(&palette);
 let caption = gpui_kit_theme::roles::title_bar_look(&palette, window.is_window_active());
 ```
 
-`roles.rs` is the single owner of the row hierarchy and of the caption's
-active/inactive pair. An application passes a
-`RowLook` with independent `cursor`, `marked`, `hover` and `active` flags; it
-never assembles row fills from palette fields:
+For new family list rows, pass the independent `cursor`, `marked`, `hover` and
+`active` flags to the opt-in `list` functions:
 
 ```rust
-use gpui_kit_theme::roles::{self, RowLook};
+use gpui_kit_theme::{list, roles::RowLook};
 
-let hover = roles::row_background(RowLook { hover: true, ..Default::default() }, &palette);
-let cursor = roles::row_background(RowLook { cursor: true, active: true, ..Default::default() }, &palette);
-let marked = roles::row_background(RowLook { marked: true, ..Default::default() }, &palette);
-let text = roles::row_foreground(RowLook { cursor: true, active: true, ..Default::default() }, &palette);
+let state = RowLook { cursor: true, active: false, ..Default::default() };
+let fill = list::row_background(state, &palette);
+let name = list::row_name_foreground(state, &palette);
 ```
 
-Two channels, the way Total Commander splits them:
+Paint `fill` over `palette.content`. A cursor wins over hover; the active cursor
+uses the opaque accent and the inactive one uses it once at
+`list::INACTIVE_CURSOR_OPACITY` (0.35). Do not fade it a second time. The new
+API chooses inactive-cursor text against the composited fill for readability;
+this may differ from older applications. A mark changes the name colour, with
+no fill, strip or marker slot, including when either cursor is on the row.
+Application state, columns, interaction and the pane-header underline remain
+caller-owned. `list::table_row(palette, background)` separately supplies a
+full-width, padded horizontal table row at `ROW_HEIGHT`; it sets neither a
+cursor/mark policy nor interactions or a marker slot. The checker's existing
+Compare and Archive tables supply their own striped/selected fills and retain
+their legacy empty slot explicitly so their column geometry does not change.
 
-- the cursor owns the fill — the system accent, the same in both panes;
-- the mark owns the file name colour and a 3 px strip in the marker slot; the
-  row keeps the normal background.
+The theme document's optional `mark_on_cursor` is the preferred mark-name tone
+for both cursors. The embedded light and dark documents set it separately; an
+older document without the field falls back to its `danger` colour. A custom
+`ThemeOverlay` can override it as any other colour role:
 
-The fill priority is cursor → hover → content; a marked row has no fill at all.
-`active` does not change the cursor fill: focus is carried by the pane header
-underline (`PANE_UNDERLINE`), so the cursor position stays visible in both
-panes. Hover is a 4 % step towards the text colour and is applied by the view
-only when the row is neither a cursor nor marked.
+```json
+{ "dark": { "mark_on_cursor": "#EF8080" }, "light": { "mark_on_cursor": "#B42318" } }
+```
 
-The mark colour comes from `Palette::mark`, is lifted or lowered along its own
-lightness until it reads on the row, and is never derived from the accent: the
-accent lives in the fill, the mark lives in the text, so the two cannot collide.
-Under the cursor the name uses the cursor text, and the strip is re-read against
-the accent fill (3:1) so both signals survive. `MARK_SLOT`, `MARK_BAR`,
-`CURSOR_BAR` and `PANE_UNDERLINE` fix the geometry. Applications do not define
-substitute row-color tokens.
+`list::row_name_foreground` keeps the preferred hue, saturation and alpha, and
+adjusts lightness against the actual opaque cursor fill or the inactive fill
+composited on `content`. It prefers a readable tone at least CIEDE2000 20 away
+from the ordinary cursor name; if none is found, it uses the most distinct
+readable tone, or the ordinary name if no candidate is readable. Therefore the
+value in `Palette::mark_on_cursor` and the palette swatch is a preference, not
+necessarily the rendered RGB. An applied `active_palette` preserves a custom
+document; the framework-only fallback has no such role and uses the embedded
+preference. High contrast uses system text colours instead of inventing a hue.
+
+**Limitations:** a colour-only cue may remain indistinguishable for some theme,
+accent, high-contrast or colour-vision combinations. A translucent row over a
+translucent content backing is also unknowable without the surface beneath it.
+`checks::run_list_rows` reports insufficient contrast/separation or unknown
+backing instead of promising visibility. Its colour calculations do not verify
+rendered pixels or perception; manual review is still required.
+
+The existing `roles::RowLook` methods, `roles::row_background`,
+`roles::mark_bar`, `MARK_BAR` and `MARK_SLOT` keep their previous behavior for
+compatibility: the old role uses the same opaque cursor in both panes and a
+mark strip. Some existing applications already apply their own inactive fade;
+do not add one to that old role. The new API does not change those consumers.
 
 `active_palette` returns the resolved `Palette` from the GPUI global, so roles
 the framework theme does not carry (`folder`, the separate selected-row text,
@@ -287,20 +398,29 @@ for the other half and keep the system accent. There are no per-application
 palettes in it, by design: the point is to see the one family theme before an
 application is allowed to touch it.
 
-Pages show the shapes the family actually uses: two file panes with the five row
-states, a comparison table with an inline diff, an archive tree with a property
-sheet, a component catalog, the resolved palette with the eight color checks, and
-the `Анимации` catalog. The footer always shows the requested and rendered mode,
-the accent, the body/row sizes, and the number of passing checks.
+Pages include two mock file panes, a comparison table, an archive tree, a
+component catalog, sample cards and the resolved palette. The component and
+palette pages show the new list states and their separate checks, including the
+colour-only mark under each cursor. The footer shows the requested and rendered
+mode, the accent, the body/row sizes, and the number of passing **legacy role**
+checks.
 
-The animation page holds 100 numbered cards (`001`–`100`): entrances, menus,
-dialogs, lists, controls, text, data, and deliberately silly effects. A click
-replays a one-shot (`↻`), opens or closes a layered demo (`▸`), or starts and
-stops an ambient loop (`⏯`). Numbers are stable, so a report can say "element 69"
-or "element 22 does not work". Every animation reads the active palette and
-respects the light/dark switch; there are no hard-coded animation colors.
+The `Семплы` page exercises ordinary and checked popup menus. Selecting an item
+updates the sample; hovering another menu switches an already-open popup, and
+Escape or an outside click closes it.
 
 ## Color checks
+
+`checks::run` and `palette_dump` retain the **legacy role** report below. They
+are not silently replaced by the newer list appearance. The separate
+`checks::run_list_rows` report is shown in the checker: it checks cursor
+opacity, mark fill, distinct marked names, text and icon contrast. The
+`list.mark_under_cursor` check measures both the name's contrast against the
+visible fill and its CIEDE2000 distance from the ordinary name, for each pane;
+it fails when either requirement cannot be met or measured. This is not a
+rendered-pixel or accessibility check. The newer report is not included in
+`palette_dump` or the legacy footer count; the dump does include the preferred
+`mark_on_cursor` palette role.
 
 ```text
 cargo run -p gpui-kit-theme --example palette_dump -- --out out
@@ -334,19 +454,12 @@ documents use. `delta_e2000` is CIEDE2000; OKLab is available as `color::oklab`
 numbers is the `color.rs` tests, not an external Python implementation: the two
 use different chroma spaces.
 
-The two channels are checked separately. The cursor is the only filled row and
-must be the accent in both panes; the mark is a text colour plus a strip and
-never a fill. Hover is a fixed 4 % step from `content` towards `text`, so it
-stays a hint below both persistent states and does not depend on the panel
-content gap. The mark colour is the document `mark`, adjusted only along its own
-lightness until it reads on `content`; it is not derived from the accent, so no
-hue collision is possible and there is no runtime hue walk. `Palette` stores no
-derived row fills: the roles compute the name, the strip and the hover fill on
-demand.
-
-The strip is re-read against the actual fill, not against `content`: on a
-marked row under the cursor the fill is the accent, and a document blue pair
-(cyan on pink) sits at 1.3:1 without that adjustment.
+These legacy checks treat the cursor as the same opaque accent in both panes
+and a mark as a name colour plus a strip, never a fill. Hover is a 4 % step from
+`content` towards `text`. The current legacy marked-name role derives a readable
+tone from `danger`; the strip is re-read against the row's actual fill. Those
+roles and checks remain available for existing consumers, but do not describe
+the new no-strip, faded-inactive-cursor list API above.
 
 
 ## Versioning

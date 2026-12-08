@@ -49,6 +49,29 @@ fn embedded_mark(dark: bool) -> Hsla {
     if dark { *dark_mark } else { *light }
 }
 
+/// Preferred marked-cursor tone for a framework-only fallback palette.
+/// The framework has no field for it, so an applied family palette remains the
+/// only way to preserve a caller's custom document or overlay.
+fn embedded_mark_on_cursor(dark: bool) -> Option<Hsla> {
+    static MARKS: OnceLock<(Option<Hsla>, Option<Hsla>)> = OnceLock::new();
+    let (light, dark_mark) = MARKS.get_or_init(|| {
+        let tone = |document: Result<ThemeConfig, String>| {
+            document.ok().and_then(|document| {
+                let value = document
+                    .mark_on_cursor
+                    .as_deref()
+                    .unwrap_or(&document.danger);
+                parse_hex(value).ok()
+            })
+        };
+        (
+            tone(ThemeConfig::embedded_light()),
+            tone(ThemeConfig::embedded()),
+        )
+    });
+    if dark { *dark_mark } else { *light }
+}
+
 /// A light window override must stay light, for the mirrored reason.
 const MIN_BACKGROUND_LIGHTNESS: f32 = 0.65;
 
@@ -83,6 +106,10 @@ pub struct ThemeConfig {
     /// The second row tone: marks never borrow the accent.
     #[serde(default = "default_mark")]
     pub mark: String,
+    /// Preferred tone for a marked name on the cursor. Older documents fall
+    /// back to their `danger` role; the displayed tone can vary by row backing.
+    #[serde(default)]
+    pub mark_on_cursor: Option<String>,
 }
 
 fn default_mark() -> String {
@@ -127,6 +154,13 @@ impl ThemeConfig {
         let chrome = parse_hex(&self.chrome)?;
         let window = parse_hex(&self.window)?;
         let mark = parse_hex(&self.mark)?;
+        let danger = parse_hex(&self.danger)?;
+        let mark_on_cursor = self
+            .mark_on_cursor
+            .as_deref()
+            .map(parse_hex)
+            .transpose()?
+            .unwrap_or(danger);
         let direction = if mode.is_dark() { 1.0 } else { -1.0 };
         let mut palette = Palette {
             window,
@@ -160,9 +194,10 @@ impl ThemeConfig {
             success: parse_hex(&self.success)?,
             warning: parse_hex(&self.warning)?,
             destructive: parse_hex(&self.destructive)?,
-            danger: parse_hex(&self.danger)?,
+            danger,
             folder: parse_hex(&self.folder)?,
             mark,
+            mark_on_cursor: Some(mark_on_cursor),
         };
 
         apply_overrides(&mut palette, mode, overrides)?;
@@ -388,10 +423,13 @@ pub struct Palette {
     pub destructive: Hsla,
     pub danger: Hsla,
     pub folder: Hsla,
-    /// The document tone used by marks: the file name and the strip. It is
-    /// deliberately not the accent — the cursor owns the fill, the mark owns
-    /// the text.
+    /// Legacy document mark tone, retained for compatibility and other uses.
+    /// Current marked-name roles use `danger` away from the cursor, and the
+    /// separate `mark_on_cursor` preference under the cursor.
     pub mark: Hsla,
+    /// Preferred mark-name tone over a cursor, before adapting it to the
+    /// actual row fill. `None` preserves system colours in high contrast.
+    pub mark_on_cursor: Option<Hsla>,
 }
 
 impl Palette {
@@ -442,6 +480,7 @@ impl Palette {
             danger: colors.danger,
             folder: colors.chart_5,
             mark,
+            mark_on_cursor: Some(embedded_mark_on_cursor(dark).unwrap_or(colors.danger)),
         }
     }
 
@@ -605,6 +644,7 @@ impl Palette {
             folder: colors.text,
             // High contrast is a system contract: do not invent a second hue.
             mark: colors.text,
+            mark_on_cursor: None,
         }
     }
 
