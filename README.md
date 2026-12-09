@@ -13,6 +13,12 @@ matches the OS, the crate reads the window surface, text, accent and font from
 the system; the family documents remain the fallback and the other half. An
 application does not carry a palette of its own.
 
+## Family UI map
+
+See [UI_MAP.md](UI_MAP.md) for the shared components, their consumers in all four
+applications, known differences and verification status. Visual rules remain in
+[skills/ui/SKILL.md](skills/ui/SKILL.md).
+
 ## Use
 
 ```toml
@@ -119,6 +125,11 @@ respective width and flex policies.
 `controls::icon_button(id, icon)` returns a normal icon-only `Button` sized to
 `TOOLBAR_CONTROL`. The caller sets its variant, accessible name, tooltip, focus
 and action. In particular, a glyph alone is not an accessible name.
+
+`controls::toolbar_button(id, label)` is the text counterpart of `icon_button`:
+a `text_button` at `TOOLBAR_CONTROL` height with `flex_none()`, so a caption
+band keeps the control at its label width. Variants, focus and actions remain
+with the caller.
 
 `controls::section_card(palette)` is a non-modal vertical section with the
 family panel surface, outline, surface radius and `p_3` padding. Width, flex,
@@ -293,6 +304,18 @@ brand palette. For regular light/dark, `WindowAppearance` selects the mode and
 the system colors are used only when the requested mode matches that
 appearance, because Windows reports a single palette at a time.
 
+High-contrast limits are explicit. The new list API returns system colours only:
+on an inactive cursor it returns the system text colour even when the composited
+fill cannot be measured or that text cannot reach the 4.5 contrast floor — it
+never substitutes an invented black/white tone. A high-contrast scheme the OS
+itself approved may still fail the numeric report, and `list.mark_under_cursor`
+then reports the shortfall instead of silently "fixing" it. The legacy
+`roles::cursor_foreground` path (untouched for compatibility) still routes
+through `text_on_preferred`, which can fall back to pure black or white when
+`HighlightText` does not read on the highlight; do not read it as a system-only
+guarantee. Neither path guarantees that a colour-only mark is perceptually
+distinct in high contrast — only a human with the checker can judge that.
+
 ## Reading roles
 
 Views that need the semantic family roles (selection, cursor, file icons) read
@@ -345,7 +368,9 @@ readable tone, or the ordinary name if no candidate is readable. Therefore the
 value in `Palette::mark_on_cursor` and the palette swatch is a preference, not
 necessarily the rendered RGB. An applied `active_palette` preserves a custom
 document; the framework-only fallback has no such role and uses the embedded
-preference. High contrast uses system text colours instead of inventing a hue.
+preference. High contrast uses system text colours instead of inventing a hue;
+in high contrast the palette swatch renders the role as an empty slot labelled
+"не задана — только системные цвета" instead of borrowing another role's colour.
 
 **Limitations:** a colour-only cue may remain indistinguishable for some theme,
 accent, high-contrast or colour-vision combinations. A translucent row over a
@@ -460,39 +485,3 @@ and a mark as a name colour plus a strip, never a fill. Hover is a 4 % step from
 tone from `danger`; the strip is re-read against the row's actual fill. Those
 roles and checks remain available for existing consumers, but do not describe
 the new no-strip, faded-inactive-cursor list API above.
-
-
-## Versioning
-
-`0.6.0` raises the family body text by one logical pixel over the Windows UI
-size; every rem-based size (body, row height, toolbar control, icon) follows.
-The resolved palette, `Overrides`, `apply` and `watch` are unchanged.
-
-`0.3.0` adds the light document, `ThemeDocuments`, the framework registration,
-the Windows system look and the watcher. The `apply` signature is a breaking
-change: it takes `&ThemeDocuments` instead of one `ThemeConfig`.
-
-`0.3.1` added `RowState` and the `row_background` / `row_foreground` hierarchy.
-
-`0.4.0` replaces the mutually exclusive `RowState` with the flag-based
-`RowLook`, adds the `mark` palette role with runtime hue deflection, paints the
-cursor with the system accent, and replaces the mark glyph column with a 3 px
-strip plus a 6 px gap.
-
-`0.5.0` gives the two channels their final split: the cursor alone fills a row
-(the accent, identical in both panes), the mark is only the file name colour and
-the strip, and the mark tone is document-only. Breaking: the `Palette` fields
-`mark_tone`, `hover_fill`, `marked_fill`, `hover_weight` and `mark_weight` are
-gone, as are `HOVER_TARGET`, `MARK_TARGET`, `MARK_NAME_CONTRAST`,
-`cursor_foreground`'s `active` argument, `checks::state_pairs`,
-`checks::distances_from_normal` and `checks::hierarchy_ok`.
-
-Tag the repository (`v0.1.0`, `v0.2.0`, ...) and let each application pin the
-tag in `Cargo.toml`. `Cargo.lock` records the exact commit. For local theme
-work, override the dependency with a `.cargo/config.toml` `paths` entry instead
-of switching tags on every edit.
-
-`ThemeConfig`, `Palette`, `Overrides`, `ThemeDocuments`, `SystemLook`,
-`HighContrastColors`, `AccentSource` and `ColorSource` are `#[non_exhaustive]`:
-fields can be added without another breaking change, but external struct
-literals are not allowed.

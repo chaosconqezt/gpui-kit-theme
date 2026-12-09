@@ -1,6 +1,6 @@
 ---
 name: gpui-kit
-description: 'How to build desktop applications with GPUI Kit, the Rust framework published as the gpui-kit crate (GPUI plus gpui_kit::component, gpui_kit::base, gpui_kit::assets). Use when setting up a gpui-kit app, choosing or using a component (Button, Input, Select, Dialog, Sheet, Tabs, Sidebar, List, DataTable, Tree, Chart, etc.), handling component state, theming, or window overlays, and for GPUI mechanics: actions and keybindings, async tasks, contexts, custom elements, entities, events, focus, global state, layout and styling, ElementId, and tests including UI integration testing. Holds the normative Coding Guides: read them before any architecture, state-ownership, public API, naming, or testing decision. Pairs with the gpui-kit-design-guides skill for the Design Guides.'
+description: 'Technical mechanics of GPUI Kit (`gpui-kit` crate: GPUI plus `gpui_kit::component`, `gpui_kit::base`, `gpui_kit::assets`). Use for setting up a `gpui-kit` app, component API/state/events, actions and keybindings, async tasks, contexts, custom elements, entities, focus, global state, layout mechanics, and `ElementId`. Visual/UI design, tokens, controls, dialogs and density live EXCLUSIVELY in the family UI skill (`../ui/SKILL.md` + `gpui-kit-theme`); upstream `gpui-kit-design-guides` and GUI test harnesses (`#[gpui_kit::test]`) are NOT used.'
 ---
 
 # GPUI Kit
@@ -23,15 +23,13 @@ similar file in the codebase, or from training data.
 
 | Guide                                                  | Read before                                                                                                                   |
 | ------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------- |
-| Design Guides, skill `gpui-kit-design-guides`          | Choosing components, layout, spacing, hierarchy, color, density, interaction states, overlays, motion, interface copy          |
-| [Coding Guides](references/coding-guides.md)           | Crate layering, `RenderOnce` vs `Entity<T>`, state ownership, `ElementId`, events, focus, async, public API, naming, testing |
+| [Family UI (`../ui/SKILL.md`)](../ui/SKILL.md)         | **Single source of truth for UI:** window bands, controls, dialogs, menus, lists, palette roles, tokens, density, labels      |
+| [Coding Guides](references/coding-guides.md)           | Crate layering, `RenderOnce` vs `Entity<T>`, state ownership, `ElementId`, events, focus, async, public API, naming           |
 
-Read the Design Guides first when the change has a visible surface: code
-structure preserves product intent, it does not replace it. If the design
-skill is not installed, fetch `https://gpui-kit.com/docs/design-guides.md`.
-The coding guide is a verbatim copy of `https://gpui-kit.com/docs/coding-guides.md`,
-so its links to `./design-guides.md` and `./getting-started.md` mean the design
-skill and `https://gpui-kit.com/docs/getting-started.md`.
+Read [Family UI (`../ui/SKILL.md`)](../ui/SKILL.md) first whenever a change has
+a visible surface: upstream `gpui-kit` design guides (`design-guides.md`) are
+intentionally excluded because our desktop family follows its own dense native
+rules via `gpui-kit-theme`.
 
 ### Coding Guides section map
 
@@ -57,7 +55,6 @@ section for the change (`grep -n '^## ' references/coding-guides.md`).
 | Public API design                    | Anything `pub`: builders, private fields, setter and reader naming     |
 | Platform and capability boundaries   | macOS/Windows/Linux/wasm differences, feature gates                    |
 | File and naming conventions          | New files, modules, type and method names, `Kind` suffix, `Context`    |
-| Testing strategy                     | What to test, `#[gpui_kit::test]`, `TestAppContext`                    |
 | Performance rules                    | Render cost, allocation, re-render triggers                            |
 | Common failure modes                 | Before finishing; invented APIs, state in render, index ids            |
 | Rules for coding agents              | Always when an agent writes code                                       |
@@ -232,18 +229,12 @@ fetch the component's `.md` doc.
 | `Chart`   | `chart::{AreaChart, BarChart, LineChart, PieChart, RadarChart}` | Bar, line, area, pie charts    |
 | `Plot`    | `plot::Plot`                                                    | `#[derive(IntoPlot)]` for data |
 
-## Testing
+## Testing (Family Rule)
 
-**UI integration testing** means rendering real components in headless windows,
-simulating input, and checking state, focus, layout and owner callbacks. Use
-`#[gpui_kit::test]` to run tests and `gpui_kit::test` to operate and inspect the UI.
-When asked to add component interaction coverage, describe it as UI integration testing.
-
-For unit tests, GPUI context tests or UI integration tests, read
-[Testing](references/gpui/test.md). It includes dependency setup, a complete
-runnable UI flow, scoped native interactions, frame/async handling and the
-limits of accessibility and geometry assertions. Use the production view and
-verify the action's outcome through normal Rust assertions.
+GUI test harnesses (`#[gpui_kit::test]`, `TestAppContext`, `VisualTestContext`)
+are **banned** across the family (`../ui/SKILL.md` §17–18). Keep pure logic and
+geometry under ordinary Rust `#[test]`; visual and window behavior is verified
+by a human and `theme_check`.
 
 ## GPUI References
 
@@ -262,7 +253,6 @@ contents line.
 | Global state                | [global.md](references/gpui/global.md)                 | `Global` trait, `cx.set_global`, app-wide config                |
 | Layout & styling            | [layout-style.md](references/gpui/layout-style.md)     | `div()`, `h_flex()`, `v_flex()`, flexbox, overflow, positioning |
 | ElementId                   | [element-id.md](references/gpui/element-id.md)         | `ElementId`, `.id()`, uniqueness rules, stateful elements       |
-| Testing                     | [test.md](references/gpui/test.md)                     | `#[gpui_kit::test]`, `TestAppContext`, `VisualTestContext`      |
 
 Deep dives, for when the topic file is not enough:
 
@@ -275,5 +265,3 @@ Deep dives, for when the topic file is not enough:
   [entity-patterns.md](references/gpui/entity-patterns.md) (model-view, cross-entity, observer) ·
   [entity-best-practices.md](references/gpui/entity-best-practices.md) (memory, performance) ·
   [entity-advanced.md](references/gpui/entity-advanced.md) (collections, registry, debounce, state machines)
-- **Testing**: [test-examples.md](references/gpui/test-examples.md) (organization, setup, assertions, running tests) ·
-  [test-reference.md](references/gpui/test-reference.md) (re-entrancy, property tests, mocking)

@@ -18,6 +18,22 @@ pub const ROW_HEIGHT_REMS: f32 = 1.75;
 /// [`ROW_HEIGHT_REMS`] as a GPUI length token.
 pub const ROW_HEIGHT: Rems = rems(ROW_HEIGHT_REMS);
 
+/// Compact file-panel row pitch used by the family's file managers.
+/// `rem_base` is the window rem in logical pixels; the same result must drive
+/// both drawing and hit-testing/virtualization.
+pub fn panel_row_px(rem_base: f32) -> f32 {
+    (ROW_HEIGHT_REMS * rem_base * 0.78).round().max(18.0)
+}
+
+/// Denser row pitch for dropdown and context menus.
+pub const DROPDOWN_ROW_REMS: f32 = 1.5;
+
+/// [`DROPDOWN_ROW_REMS`] as a GPUI length token.
+pub const DROPDOWN_ROW: Rems = rems(DROPDOWN_ROW_REMS);
+
+/// Minimum width of a dropdown or context menu, in logical pixels.
+pub const MENU_MIN_WIDTH: f32 = 200.0;
+
 /// Height of a 36 px band: page tabs and action bars. Same rem base as
 /// [`ROW_HEIGHT`] (24 px = 1.75 rem), so it grows with the system text scale.
 pub const BAND_HEIGHT_REMS: f32 = 2.625;
@@ -30,16 +46,6 @@ pub const PANE_HEADER_HEIGHT_REMS: f32 = 2.1875;
 
 /// [`PANE_HEADER_HEIGHT_REMS`] as a GPUI length token.
 pub const PANE_HEADER_HEIGHT: Rems = rems(PANE_HEADER_HEIGHT_REMS);
-
-/// Legacy vertical mark-strip width, retained for existing role consumers.
-/// The opt-in [`crate::list`] appearance does not draw a mark strip.
-pub const MARK_BAR: Pixels = px(3.0);
-
-/// Legacy marker slot: the 3 px strip plus a 6 px gap before the row content.
-pub const MARK_SLOT: Pixels = px(9.0);
-
-/// Width of the accent bar that marks the row under the cursor.
-pub const CURSOR_BAR: Pixels = px(2.0);
 
 /// Underline of the active pane header.
 pub const PANE_UNDERLINE: Pixels = px(1.0);
@@ -59,6 +65,9 @@ pub const RADIUS_WINDOW: f32 = 8.0;
 
 /// Height of the family's determinate progress track.
 pub const PROGRESS_BAR_HEIGHT: Pixels = px(10.);
+
+/// Width of custom panel and text-window scrollbars, in logical pixels.
+pub const SCROLLBAR_WIDTH: f32 = 10.0;
 
 /// Width of the stand's general text actions, following the font scale.
 /// Dialog actions use [`DIALOG_BUTTON_WIDTH`] instead.
@@ -81,6 +90,9 @@ pub const DIALOG_PAD_X: Pixels = px(6.);
 
 /// Vertical inset of the dialog body and action strip.
 pub const DIALOG_PAD_Y: Pixels = px(4.);
+
+/// Vertical rhythm between rows inside a dense desktop dialog body.
+pub const DIALOG_GAP: Pixels = px(3.);
 
 /// Space between the window edge and a modal card.
 pub const DIALOG_OVERLAY_PAD: Pixels = px(4.);
@@ -129,3 +141,18 @@ pub trait TextToken: Styled + Sized {
 }
 
 impl<T: Styled> TextToken for T {}
+
+#[cfg(test)]
+mod tests {
+    use super::{ROW_HEIGHT_REMS, panel_row_px};
+
+    #[test]
+    fn file_panel_pitch_is_shared_and_scales_with_rem() {
+        assert_eq!(
+            panel_row_px(14.0),
+            (ROW_HEIGHT_REMS * 14.0 * 0.78).round().max(18.0)
+        );
+        assert_eq!(panel_row_px(8.0), 18.0);
+        assert!(panel_row_px(30.0) > panel_row_px(14.0));
+    }
+}

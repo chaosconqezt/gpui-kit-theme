@@ -41,7 +41,7 @@ document first and every product picks it up — none of them keeps its own opin
   there is a token for it.
 - Colour is a palette role only (`palette.text`, `palette.border`, …). There is not a single hex
   literal in the interface: a project never grows a second palette.
-- One density for every window: list row `ROW_HEIGHT`, control `CONTROL_SIZE`, action bar
+- One density for every window: ordinary list row `ROW_HEIGHT`, file-manager rows `panel_row_px`, control `CONTROL_SIZE`, action bar
   `TOOLBAR_CONTROL` with its glyph `TOOLBAR_ICON`. Row height and toolbar control stay in rem, so the
   system text scale grows the window instead of clipping labels; `CONTROL_SIZE` is the compact
   `Size::Small` step.
@@ -55,10 +55,11 @@ this table. Take the name from the table and the number from the token.
 |---|---|
 | `TEXT` / `TEXT_REMS` | the single interface text size (0.875 rem of the derived window base, i.e. the Windows UI size + 1 px) |
 | `ROW_HEIGHT` / `ROW_HEIGHT_REMS` | row pitch for lists and tables (1.75 rem) |
+| `panel_row_px` | compact file-panel row pitch shared by file managers; use it for drawing and hit-testing |
 | `CONTROL_SIZE` | control size: `Size::Small` across the family |
 | `TOOLBAR_CONTROL`, `TOOLBAR_ICON` | icon-only action-bar control and the glyph inside it (rem) |
-| `MARK_BAR`, `MARK_SLOT` | mark strip and its slot together with the gap |
-| `CURSOR_BAR` | optional accent bar beside the cursor row; the row itself is filled, so the bar is a secondary cue |
+| `ACTION_BUTTON_WIDTH` / `DIALOG_BUTTON_WIDTH` | scale-dependent page action width / fixed dialog action width |
+| `list::INACTIVE_CURSOR_OPACITY` | one opacity multiplier for the inactive pane's cursor fill |
 | `PANE_UNDERLINE` | underline of the active pane header |
 | `RADIUS_CONTROL` | radius of ordinary controls (4) |
 | `RADIUS_SURFACE` | radius of larger surfaces: dialogs, popovers (6) |
@@ -104,7 +105,12 @@ Rules:
   role). This is not a shadow and not a blur: the dialog detaches from the backing while the window
   stays a window.
 - **The app window has a one-pixel outer edge** in the `window_border` role: two dark windows
-  stacked on each other otherwise glue into a single black rectangle.
+  stacked on each other otherwise glue into a single black rectangle. The operating
+  system draws it (`DWMWA_BORDER_COLOR` on Windows), pinned to that role and not to the caption colour
+  it would merge into. Nobody paints a client-side frame: a hairline in the client area lands on top of
+  the OS one as a second, thicker line and the caption's rounded clip eats it at the arcs. A border on
+  the root is no substitute — it is painted under the caption and the bands. A window whose edge is
+  missing reads as a frameless rectangle glued to its neighbour.
 - **A text field and a secondary button must carry a `border` outline at rest.** A `control` fill
   next to a `panel` is almost invisible, and a field filled with `content` has no edge of its own:
   both need the outline. A borderless transparent field is forbidden: it dissolves into the body.
@@ -133,14 +139,31 @@ Rules:
 - Scrolling moves whole rows: the last row never hangs half-visible.
 - A hit target is never smaller than a row: a row is `ROW_HEIGHT`, a button is `CONTROL_SIZE`.
 
-## 5. The window: four bands top to bottom
+## 5. The window: caption and four bands top to bottom
 
 ```
+caption  the theme's title bar: app mark + subject, window controls
 header   name + actions (what can be pressed)
 banner   abnormal only: changed on disk, an error, a lost connection
 body     content: rows, text, picture
 footer   facts: position, size, encoding, mode, state
 ```
+
+The caption is **the theme's custom title bar**, not the native Windows one: active fills with
+`title_bar`, inactive with `chrome`; the app mark and the application menu sit on the left, the
+subject is centered between the menu and the window controls, and minimize / maximize / close sit on
+the right. The application menu is a flat row of labels on that same caption — not a second toolbar
+band. The subject is not repeated in the header; the header carries the actions. High contrast keeps
+the system roles.
+
+The caption also closes itself: a one-pixel `border` line under the bar separates it from the body, and
+it comes from the theme — an application that draws its own line under the caption gets two of them.
+
+The caption fill is the theme's faint vertical bend: a touch darker at the top edge, the `title_bar`
+role's colour at the bottom (`title_bar_background` in the theme). It is the shape the framework's
+caption token has, and it is the only gradient in the family — no application adds a second one and no
+other surface gets one. The inactive caption is flat `chrome`: activation is not a colour token. A bar
+painted as one flat colour is a slab, and a slab is what this bend exists to avoid.
 
 Facts live **only** in the footer, actions **only** in the header. The window title is the name of
 the subject plus a "changed on disk" flag — not the size, not the encoding: one value never hangs in
@@ -172,27 +195,27 @@ never open offset from each other "so they can be told apart".
 - A secondary button is told apart by a `border` outline, not by its fill alone: next to a field or
   on a dialog body a fill is barely readable (§3).
 
-## 7. List rows: three independent channels
+## 7. List rows: cursor, mark and pane focus
 
-Cursor, mark and pane focus are different things and never mix. A row has five named states:
-`normal`, `hover`, `marked`, `cursor_inactive`, `cursor_active`. The two cursor states share the
-same fill by design; the pane header carries the difference.
+A row has five named states: `normal`, `hover`, `marked`, `cursor_inactive`, and `cursor_active`.
+The family's new list-row API follows the agreed Total Navigator appearance:
 
-- **The cursor owns the fill.** One row filled with the accent — the same in the active and in the
-  inactive pane; the cursor does not fade when focus leaves.
-- **The mark owns the text and the strip.** The name takes the `mark` colour plus a `MARK_BAR` strip
-  in the `MARK_SLOT`; the row keeps its normal fill. A list of marks must read as a list, not as a
-  wall of tint.
-- The cursor does not erase a mark (the strip stays), a mark does not erase the cursor (the fill
-  stays).
-- **Focus is shown by the pane header** — a `PANE_UNDERLINE`. Rows are not repainted for focus: the
-  cursor fill and the row text are the same in both panes.
-- An inactive pane is not dimmed row by row: the pane header is the only focus signal.
-- Hover is a barely visible hint, not a second accent: Commander-style lists live without hover at
-  all.
-- Row colours come through the roles (`row_background`/`row_foreground` from the `cursor`, `marked`
-  and `hover` flags; `active` is for the pane header, not the row), never assembled from palette
-  fields on the spot.
+- **The cursor owns the fill.** The active pane uses the opaque accent; the inactive pane uses the
+  same accent with one `list::INACTIVE_CURSOR_OPACITY` multiplier over the content backing. Do not
+  apply a second fade. The active pane header also gets `PANE_UNDERLINE`; other rows are not dimmed.
+- **The mark owns the name.** A mark changes the name colour, including under either cursor, without
+  a mark fill, strip or marker slot. Hover is a barely visible neutral hint, not another accent.
+- Cursor and mark are separate application state. The user's chosen cue is colour only: the theme's
+  `mark_on_cursor` role supplies the preferred mark hue, and `list::row_name_foreground` adapts its
+  lightness to the actual active or composited inactive fill. Do not add an application-specific colour.
+  Retain a readable name if that hue cannot meet contrast; the separate report must show insufficient
+  separation or unknown backing. High contrast keeps system colours, so a distinct mark is not
+  guaranteed there. Numeric thresholds do not replace visual and colour-vision accessibility review.
+- Use the theme's new `list` functions for row colours; the caller owns columns, interactions, focus,
+  and the content backing. Choose the inactive cursor's text against the fill after composition on
+  that backing, so the translucent fill does not turn readable text into dark-on-dark or light-on-light.
+  Report any remaining real contrast failure; do not conceal it. This readability adjustment may
+  differ from an older application's cursor text, while keeping the agreed fill and mark behavior.
 
 ## 8. The value is the control
 
@@ -300,7 +323,7 @@ These are decisions recorded in this document, not eternal truths: changing any 
 editing this file first, then the theme and the code.
 
 - No shadows as a layer marker, no "elevation" through shadow, no background blur (Mica/Acrylic/
-  Smoke), no gradients, no "glass".
+  Smoke), no "glass". The one gradient is the caption bend (§5); nobody paints a second one.
 - No rounding for beauty: there are two radii, a third is not introduced; no pills and no "capsules".
 - No dialog pinned to a corner of its parent and no single fixed width for every dialog: a new window
   is centered over the parent and sized by its content (§5).
@@ -313,7 +336,13 @@ editing this file first, then the theme and the code.
   untouched row already means "do not change".
 - No borderless transparent text fields or secondary buttons: without an outline they dissolve into
   the body (§3).
-- No custom title bar over the theme's one.
+- No GUI tests and no GUI test harness: no `#[gpui_kit::test]`, `TestAppContext` or
+  `VisualTestContext` in this family. Window behaviour is checked by a human with the checklist and
+  the `theme_check` window. Ordinary `#[test]` over pure logic and geometry stays. A GUI test that
+  appears is removed, not repaired or parked.
+- No per-app title bar and no second caption: the theme owns one custom title bar, the app fills its
+  slots and never draws its own. Do not return the main window to the native caption as a fallback;
+  high contrast only swaps the colours to the system roles.
 - No copying a foreign dialog one to one: take the minimum in meaning, invent the form yourself.
 
 ## 18. How it is checked
@@ -321,13 +350,16 @@ editing this file first, then the theme and the code.
 | What | Caught by |
 |---|---|
 | text size, font, literal colours | mechanically: the project's rule tests over view sources |
-| text, mark-strip and icon contrast | theme thresholds: text 4.5, strip 3.0, icon 3.0 |
-| the cursor stays near the accent in hue and is not grey | theme thresholds: hue distance ≤ 25, chroma ≥ 0.10 |
-| a mark name is distinguishable from ordinary text | CIEDE2000 ≥ 20 |
-| the five row states (the two cursor states share the fill) | palette dump over `ROW_STATES` |
+| row text and icon contrast | theme thresholds: text 4.5, icon 3.0; composite translucent colours over the real backing first |
+| the active cursor stays near the accent in hue and is not grey | theme thresholds: hue distance ≤ 25, chroma ≥ 0.10 |
+| a mark name without a cursor is distinguishable from ordinary text | CIEDE2000 ≥ 20 |
+| a mark name on each cursor is readable and distinct | separate new-list report: contrast ≥ 4.5 and CIEDE2000 ≥ 20 after composition; verify by eye too |
 | density, grid, bands, button strip, long text, focus | a human with the project's checklist |
+| GUI behaviour generally | a human with the checklist and the `theme_check` window; automated GUI harnesses are banned (see the note under the table) |
 | border on a field and a secondary button, border on a floating layer, dimming under a modal, the window's outer edge | a human: two windows stacked, and a menu over a pane of the same colour |
 | window geometry in characters | the project's protocol door, when it has one |
+
+GUI tests are banned outright: no `#[gpui_kit::test]`, `TestAppContext` or `VisualTestContext` harness may be written or run against family code. If one appears, remove it rather than fix it. Ordinary `#[test]` over pure logic and geometry is kept.
 
 A rule that cannot be checked mechanically must say **what to look at by eye**. A new kind of
 breakage is written into the project's list of common breakages, not remembered.

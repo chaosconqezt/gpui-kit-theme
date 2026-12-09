@@ -1,42 +1,21 @@
 //! Application-facing semantic roles built from the family palette.
 //!
-//! Two channels, like Total / Double Commander:
-//!
-//! * the **cursor** owns the fill — one accent row, in both panes;
-//! * the **mark** owns the text colour and a strip — the row keeps the normal
-//!   background, so a list of marks reads as a list, not as a wall of tints.
-//!
-//! The two channels never compete: a cursor does not erase a mark (the strip
-//! stays), and a mark does not erase a cursor (the fill stays accent).
-//!
-//! The mark colour is a document colour (`palette.mark`). It is *not* derived
-//! from the accent and is never rotated away from it: the accent lives in the
-//! fill, the mark lives in the text, so no hue collision is possible.
+//! Row rendering lives in [`crate::list`]: active panes paint an opaque accent
+//! cursor, inactive panes use [`crate::list::INACTIVE_CURSOR_OPACITY`] over
+//! `palette.content`, and marks colour the item name without a side strip.
 
-use gpui_kit::{Background, Hsla, linear_color_stop, linear_gradient};
+use gpui_kit::{Background, Hsla, Rgba, linear_color_stop, linear_gradient};
 
 use crate::color::{contrast_ratio, mix_towards, text_on, text_on_preferred, with_lightness};
 use crate::palette::Palette;
 
-/// Hover: content mixed 4 % towards text. Barely visible on purpose —
-/// Commander-style lists have no hover state at all; this is only a hint.
+/// Hover: content mixed 4 % towards text — a subtle hint rather than a second selection.
 const HOVER_TINT: f32 = 0.04;
 
-/// Minimum contrast of the mark name against the row it is drawn on.
+/// Minimum contrast of the mark name against the content backing.
 const MIN_TEXT_CONTRAST: f32 = 4.5;
 
-/// Minimum contrast of the mark strip against the actual row fill.
-///
-/// A marked row under the cursor is painted with the accent, so the strip
-/// cannot simply reuse the name colour: it is lifted or lowered until the
-/// strip still reads on that fill.
-const MIN_BAR_CONTRAST: f32 = 3.0;
-
-/// What a row looks like: cursor, mark and hover are independent flags.
-///
-/// `active` is kept for the caller (panel header, status) but no longer
-/// changes the row fill: both panes show the cursor with the same accent, the
-/// way Commander does it. Focus is shown by the header underline.
+/// Flags describing one list or menu row: cursor, mark, hover and pane activation.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RowLook {
     pub cursor: bool,
@@ -45,34 +24,10 @@ pub struct RowLook {
     pub active: bool,
 }
 
-impl RowLook {
-    /// Background for this look.
-    pub fn background(self, palette: &Palette) -> Hsla {
-        row_background(self, palette)
-    }
-
-    /// Body text for this look (size, date).
-    pub fn foreground(self, palette: &Palette) -> Hsla {
-        row_foreground(self, palette)
-    }
-
-    /// File-name text for this look.
-    pub fn name_foreground(self, palette: &Palette) -> Hsla {
-        row_name_foreground(self, palette)
-    }
-
-    /// The mark strip, when the row is marked.
-    pub fn mark_bar(self, palette: &Palette) -> Option<Hsla> {
-        mark_bar(self, palette)
-    }
-}
-
 /// The two activation states of the custom family title bar.
 ///
 /// Active windows paint [`Palette::title_bar`], inactive windows step back to
-/// [`Palette::chrome`] and mute the caption text — the same Explorer cue the
-/// native caption already follows. Both states are resolved here so a custom
-/// title bar and the Win32 caption cannot drift apart.
+/// [`Palette::chrome`] and mute the caption text — matching Windows Explorer.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct TitleBarLook {
@@ -102,10 +57,7 @@ pub fn title_bar_look(palette: &Palette, active: bool) -> TitleBarLook {
 }
 
 /// Caption fill: a faint vertical gradient over the look's own colour — a touch
-/// darker at the top edge, the role's colour at the bottom edge, the way the
-/// framework's own caption token is drawn. The theme hands this straight to
-/// `TitleBar::bg`, because a theme built from whole colours projects a flat
-/// token and the caption would read as a plain slab.
+/// darker at the top edge, the role's colour at the bottom edge.
 pub fn title_bar_background(look: &TitleBarLook) -> Background {
     linear_gradient(
         180.,
@@ -114,45 +66,26 @@ pub fn title_bar_background(look: &TitleBarLook) -> Background {
     )
 }
 
-/// How far the caption's top edge steps off its colour: some three percent of
-/// lightness, which is a handful of hex steps on any bar, so the bend is a hint
-/// and never a gradient the eye can name.
 const TITLE_BAR_BEND: f32 = -0.03;
 
-/// The outer edge of a window: the shared `border` role, a touch stronger —
-/// lighter in dark mode, darker in light mode.
-///
-/// It is its own role and not the hover or the caption: the Win32 window frame
-/// (`DWMWA_BORDER_COLOR`) is pinned to it, so the edge cannot merge into the
-/// caption the way the caption colour did. The client area paints no frame —
-/// Windows draws this one along the real window shape, corners included.
+/// The outer 1 px edge of a window (`DWMWA_BORDER_COLOR` on Windows).
 pub fn window_border(palette: &Palette) -> Hsla {
-    let step = if palette.window.l < 0.5 { 0.015 } else { -0.015 };
+    let step = if palette.window.l < 0.5 {
+        0.015
+    } else {
+        -0.015
+    };
     with_lightness(palette.border, step)
 }
 
-/// Background of the row under the cursor: the system accent, as it is.
-///
-/// `active` is ignored on purpose: an inactive pane keeps the same cursor so
-/// the position is always visible. Which pane is focused is carried by the
-/// header underline and the status line.
+/// Opaque accent fill of the active cursor row.
 pub fn cursor_background(palette: &Palette, _active: bool) -> Hsla {
     palette.accent.alpha(1.0)
 }
 
-/// Text of the row under the cursor.
+/// Readable foreground on an opaque cursor fill.
 pub fn cursor_foreground(palette: &Palette) -> Hsla {
     text_on_preferred(cursor_background(palette, true), palette.row_selected_text)
-}
-
-/// Background of a selected row (framework compatibility).
-pub fn selection_background(palette: &Palette) -> Hsla {
-    palette.row_selected
-}
-
-/// Text of a selected row.
-pub fn selection_foreground(palette: &Palette) -> Hsla {
-    palette.row_selected_text
 }
 
 /// Neutral hover backing: content mixed towards text by [`HOVER_TINT`].
@@ -160,59 +93,30 @@ pub fn hover_background(palette: &Palette) -> Hsla {
     mix_towards(palette.content, palette.text, HOVER_TINT)
 }
 
-/// The mark colour: name text and strip.
-///
-/// Danger red, lightened or darkened until it reads on the content fill
-/// (hue preserved). The document `mark` colour stays for ANSI cyan and
-/// other non-selection uses.
-pub fn mark_color(palette: &Palette) -> Hsla {
-    // Marked names read in the danger red, not the document `mark` cyan:
-    // the user asked for red selection (the cursor row keeps the accent
-    // fill, so the two signals stay distinct, as in TC/FAR).
-    readable_on(palette.danger, palette.content, MIN_TEXT_CONTRAST)
+/// Translucent accent backing for an active picker, palette, completion or form row
+/// where the row's own foreground remains legible over the surface.
+pub fn soft_accent_background(palette: &Palette) -> Hsla {
+    cursor_background(palette, true).opacity(crate::list::INACTIVE_CURSOR_OPACITY)
 }
 
-/// Alias of [`mark_color`] under the pre-0.5 name.
-pub fn mark_tone(palette: &Palette) -> Hsla {
-    mark_color(palette)
-}
+/// Alpha weight of the accent over the window surface for opaque text selection.
+const TEXT_SELECTION_ALPHA: f32 = 0.45;
 
-/// A marked row has no fill of its own: the mark is carried by the name and
-/// the strip. Returning `content` keeps every caller that asks for a fill
-/// working without a special case.
-pub fn marked_background(palette: &Palette) -> Hsla {
-    palette.content
-}
-
-/// Body text of a marked row: unchanged, the name carries the colour.
-pub fn marked_foreground(palette: &Palette) -> Hsla {
-    palette.text
-}
-
-/// File-name text of a marked row.
-pub fn marked_name(palette: &Palette) -> Hsla {
-    mark_color(palette)
-}
-
-/// The mark strip, when the row is marked.
-///
-/// Painted independently of the fill, so a marked row under the cursor keeps
-/// both signals: accent fill plus the strip. The strip is re-read against the
-/// actual fill, otherwise an accent fill would swallow it.
-pub fn mark_bar(look: RowLook, palette: &Palette) -> Option<Hsla> {
-    look.marked.then(|| {
-        readable_on(
-            mark_color(palette),
-            row_background(look, palette),
-            MIN_BAR_CONTRAST,
-        )
+/// Opaque composite of `palette.accent` over `palette.window` for text selection spans.
+pub fn text_selection_background(palette: &Palette) -> Hsla {
+    let fg = Rgba::from(palette.accent.opacity(TEXT_SELECTION_ALPHA));
+    let bg = Rgba::from(palette.window);
+    Hsla::from(Rgba {
+        r: fg.r * fg.a + bg.r * (1.0 - fg.a),
+        g: fg.g * fg.a + bg.g * (1.0 - fg.a),
+        b: fg.b * fg.a + bg.b * (1.0 - fg.a),
+        a: 1.0,
     })
 }
 
-/// Accent bar next to the cursor row. Kept for callers that still draw it;
-/// against an accent fill it is invisible, so it is optional visually.
-pub fn cursor_bar(palette: &Palette) -> Hsla {
-    palette.accent
+/// Marked item name colour outside the cursor (danger hue adjusted for contrast on `content`).
+pub fn mark_color(palette: &Palette) -> Hsla {
+    readable_on(palette.danger, palette.content, MIN_TEXT_CONTRAST)
 }
 
 /// Underline of the active pane header.
@@ -230,54 +134,6 @@ pub fn file_icon(palette: &Palette) -> Hsla {
     palette.text_muted
 }
 
-/// An entry missing from the neighboring pane.
-pub fn compare_missing(palette: &Palette) -> Hsla {
-    palette.danger
-}
-
-/// An entry newer than its counterpart.
-pub fn compare_newer(palette: &Palette) -> Hsla {
-    palette.warning
-}
-
-/// Background of a list row.
-///
-/// Priority is cursor → hover → content. Marks never fill a row.
-pub fn row_background(look: RowLook, palette: &Palette) -> Hsla {
-    if look.cursor {
-        cursor_background(palette, look.active)
-    } else if look.hover {
-        hover_background(palette)
-    } else {
-        palette.content
-    }
-}
-
-/// Body text of a list row.
-pub fn row_foreground(look: RowLook, palette: &Palette) -> Hsla {
-    if look.cursor {
-        cursor_foreground(palette)
-    } else {
-        palette.text
-    }
-}
-
-/// File-name text of a list row.
-///
-/// A mark owns the name colour even when the cursor is elsewhere; under the
-/// cursor the name uses the cursor text (the accent fill is the stronger
-/// signal) and the strip keeps the mark visible.
-pub fn row_name_foreground(look: RowLook, palette: &Palette) -> Hsla {
-    if look.cursor {
-        cursor_foreground(palette)
-    } else if look.marked {
-        marked_name(palette)
-    } else {
-        palette.text
-    }
-}
-
-/// Lifts or lowers `color` until it reads on `fill`, keeping its hue.
 fn readable_on(color: Hsla, fill: Hsla, min_contrast: f32) -> Hsla {
     if contrast_ratio(color, fill) >= min_contrast {
         return color;
@@ -294,4 +150,82 @@ fn readable_on(color: Hsla, fill: Hsla, min_contrast: f32) -> Hsla {
 }
 
 #[cfg(test)]
-mod tests;
+mod tests {
+    use gpui_kit::component::theme::ThemeMode;
+    use gpui_kit::{Hsla, rgb};
+
+    use super::*;
+    use crate::color::{contrast_ratio, delta_e2000};
+    use crate::palette::{Palette, palette_with};
+
+    fn palettes() -> Vec<(&'static str, Palette)> {
+        let accent = Hsla::from(rgb(0xEA_00_5E));
+        [(ThemeMode::Dark, "dark"), (ThemeMode::Light, "light")]
+            .into_iter()
+            .map(|(mode, name)| {
+                let palette = palette_with(accent, mode).expect("family palette with accent");
+                (name, palette)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn mark_name_is_readable_and_not_the_body_text() {
+        for (mode, palette) in palettes() {
+            let mark = mark_color(&palette);
+            let contrast = contrast_ratio(mark, palette.content);
+            assert!(
+                contrast >= 4.5,
+                "{mode}: контраст имени отметки {contrast:.2} < 4.5"
+            );
+            let distance = delta_e2000(mark, palette.text);
+            assert!(
+                distance >= 20.0,
+                "{mode}: отметка не отличается от обычного текста, ΔE {distance:.1}"
+            );
+        }
+    }
+
+    #[test]
+    fn active_title_bar_is_its_own_step_and_inactive_returns_to_chrome() {
+        for (mode, palette) in palettes() {
+            let active = title_bar_look(&palette, true);
+            let inactive = title_bar_look(&palette, false);
+
+            assert_eq!(active.background, palette.title_bar, "{mode}: активный фон");
+            assert_ne!(
+                active.background, palette.chrome,
+                "{mode}: заголовок слился с шапкой"
+            );
+            assert_eq!(
+                inactive.background, palette.chrome,
+                "{mode}: неактивное окно не вернулось к шапке"
+            );
+            assert_eq!(inactive.foreground, palette.text_muted);
+
+            for (label, look) in [("активный", active), ("неактивный", inactive)]
+            {
+                let title = contrast_ratio(look.foreground, look.background);
+                let muted = contrast_ratio(look.muted, look.background);
+                assert!(
+                    title >= 4.5,
+                    "{mode}/{label}: текст заголовка {title:.2} < 4.5"
+                );
+                assert!(
+                    muted >= 4.5,
+                    "{mode}/{label}: приглушённый текст заголовка {muted:.2} < 4.5"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn hover_is_a_hint_not_a_state() {
+        for (mode, palette) in palettes() {
+            let hover = hover_background(&palette);
+            let step = delta_e2000(hover, palette.content);
+            assert!(step >= 1.5, "{mode}: ховер невидим, ΔE {step:.2}");
+            assert!(step <= 8.0, "{mode}: ховер слишком громкий, ΔE {step:.2}");
+        }
+    }
+}

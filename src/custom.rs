@@ -63,6 +63,10 @@ impl ThemeDocuments {
         self.gray_dark = merge(&self.gray_dark, &overlay.dark)?;
         self.light = merge(&self.light, &overlay.light)?;
         self.gray_light = merge(&self.gray_light, &overlay.light)?;
+        for (dark, light) in self.extra.values_mut() {
+            *dark = merge(dark, &overlay.dark)?;
+            *light = merge(light, &overlay.light)?;
+        }
         self.radii = radii(self.radii, &overlay.radius)?;
         Ok(self)
     }

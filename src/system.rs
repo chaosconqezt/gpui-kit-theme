@@ -31,9 +31,11 @@ const MAX_REM: f32 = 40.0;
 /// Window surface used when Windows reports its dark-mode background as plain
 /// black. Explorer paints on a dark gray (`#202020`), not on `#000000`; pure
 /// black leaves the panel ladder and borders invisible.
+#[cfg(any(windows, test))]
 const DARK_WINDOW_LIGHTNESS: f32 = 0.125;
 
 /// Bounds for a usable window surface on the dark side.
+#[cfg(any(windows, test))]
 const DARK_WINDOW_FLOOR: f32 = 0.08;
 
 /// The Windows accessibility text scale stays inside this range.
@@ -171,6 +173,7 @@ fn rem_size(body_size: f32, text_scale: f32) -> f32 {
 /// otherwise the chrome, panel and border steps all collapse into black and the
 /// application looks like an OLED test screen instead of Explorer. Light mode
 /// is left alone — `#FFFFFF`/`#F3F3F3` are valid window surfaces.
+#[cfg(any(windows, test))]
 fn normalize_window(color: Hsla) -> Hsla {
     if color.l < DARK_WINDOW_FLOOR {
         Hsla {

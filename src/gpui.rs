@@ -71,6 +71,14 @@ pub fn apply(
         return Err("gpui_kit::init(cx) must run before installing the family theme".to_string());
     }
 
+    // Family UI is motionless, independently of the operating-system default.
+    // The framework consults this preference for dropdowns, tooltips, input
+    // transitions and scrollbar fades; apply it again with every theme change.
+    gpui_kit::base::set_reduce_motion_preference(
+        gpui_kit::base::ReduceMotionPreference::Reduce,
+        cx,
+    );
+
     let appearance = window
         .map(Window::appearance)
         .unwrap_or_else(|| cx.window_appearance());
@@ -88,19 +96,20 @@ pub fn apply(
             }
         })
         .unwrap_or_else(|| appearance.into());
+    let preference = preference.normalize();
     let mode = match preference {
-        ThemePreference::System | ThemePreference::Gray => system_mode,
         ThemePreference::Light => ThemeMode::Light,
         ThemePreference::Dark => ThemeMode::Dark,
+        _ => system_mode,
     };
-    // The gray theme takes no system surfaces, only the system accent, so its
-    // neutral ladder looks the same whatever Windows reports for the window.
-    let gray_overrides = Overrides {
+    // Document-driven themes (such as Gray) take no system surfaces, only the
+    // system accent, so their ladder looks the same whatever Windows reports.
+    let doc_overrides = Overrides {
         color_source: ColorSource::Family,
         ..*overrides
     };
-    let overrides = if preference == ThemePreference::Gray {
-        &gray_overrides
+    let overrides = if preference.uses_document_surfaces() {
+        &doc_overrides
     } else {
         overrides
     };
@@ -192,9 +201,9 @@ pub fn style_title_bar(window: &Window, cx: &App) {
 
 /// Applies the family theme again whenever the system appearance changes.
 ///
-/// Only [`ThemePreference::System`] follows the operating system; an explicit
-/// light or dark choice ignores the event. Keep the returned subscription
-/// alive: dropping it stops the updates.
+/// Any theme where [`ThemePreference::follows_system`] is `true` follows the
+/// operating system; an explicit light or dark choice ignores the event. Keep
+/// the returned subscription alive: dropping it stops the updates.
 ///
 /// The watcher is deliberately opt-in. An application that owns its own type
 /// scale (7ruzt's `FontScale`) must apply it after every family update, and two

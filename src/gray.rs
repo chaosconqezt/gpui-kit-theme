@@ -149,9 +149,18 @@ mod tests {
                     );
                 }
             }
-            assert!(l(palette.chrome) != l(palette.window), "chrome is its own step");
-            assert!(l(palette.panel) != l(palette.chrome), "panel is its own step");
-            assert!(l(palette.border) != l(palette.row_selected), "border is its own step");
+            assert!(
+                l(palette.chrome) != l(palette.window),
+                "chrome is its own step"
+            );
+            assert!(
+                l(palette.panel) != l(palette.chrome),
+                "panel is its own step"
+            );
+            assert!(
+                l(palette.border) != l(palette.row_selected),
+                "border is its own step"
+            );
             // The line weighs what the dark and light themes' line weighs: the
             // band next to it decides whether a 1px hairline reads as a 1px line.
             assert!((1.35..=1.65).contains(&contrast_ratio(palette.border, palette.window)));

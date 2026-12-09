@@ -137,7 +137,7 @@ fn accent_selection_is_solid_and_distinct_from_the_row() {
         .expect("accent override");
 
     assert!((palette.row_selected.a - 1.0).abs() < f32::EPSILON);
-    assert_ne!(roles::selection_background(&palette), palette.content);
+    assert_ne!(roles::cursor_background(&palette), palette.content);
 }
 
 #[test]

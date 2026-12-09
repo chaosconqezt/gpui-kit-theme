@@ -8,14 +8,14 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, Div, ElementId, Hsla, Pixels, ScrollHandle, SharedString, Size, Stateful, div, px,
+    AnyElement, Div, ElementId, Hsla, Pixels, ScrollHandle, SharedString, Stateful, div, px,
 };
 
 use crate::Palette;
 use crate::roles::{title_bar_background, title_bar_look};
 use crate::tokens::{
     DIALOG_BODY_MAX_HEIGHT, DIALOG_OVERLAY_PAD, DIALOG_PAD_X, DIALOG_PAD_Y, RADIUS_SURFACE,
-    TITLE_BAR_HEIGHT,
+    TITLE_BAR_HEIGHT, TextToken as _,
 };
 
 /// The fixed caption of a modal card. The optional close control, including its
@@ -68,6 +68,49 @@ pub fn card(palette: &Palette, width: Pixels, header: impl IntoElement) -> Div {
         .child(header)
 }
 
+/// A full-window card surface for a dedicated tool window (where the OS / window
+/// title bar already frames the window, so no outer border or rounded corners are added).
+pub fn window_card(palette: &Palette) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .text_body()
+        .size_full()
+        .overflow_hidden()
+        .bg(palette.panel)
+        .occlude()
+}
+
+/// Centers a dialog or tool card inside its window layer.
+///
+/// When `modal` is `true`, the layer paints `overlay`, occludes pointer clicks and
+/// stops wheel propagation so underlying panes stay inert. When `fill` is `false`,
+/// [`DIALOG_OVERLAY_PAD`] keeps the card off the window edges.
+pub fn shell_layer(
+    id: impl Into<ElementId>,
+    overlay: Hsla,
+    modal: bool,
+    fill: bool,
+    card: impl IntoElement,
+) -> Stateful<Div> {
+    let mut shell_div = div()
+        .id(id)
+        .absolute()
+        .inset_0()
+        .flex()
+        .items_center()
+        .justify_center();
+    if !fill {
+        shell_div = shell_div.p(DIALOG_OVERLAY_PAD);
+    }
+    if modal {
+        shell_div = shell_div.bg(overlay).occlude().on_scroll(|_, _, cx| {
+            cx.stop_propagation();
+        });
+    }
+    shell_div.child(card)
+}
+
 /// A height-constrained body with a vertical scrollbar and family insets.
 ///
 /// `id` must be unique among visible bodies in a window. The caller retains
@@ -117,28 +160,4 @@ pub fn footer(palette: &Palette) -> Div {
         .bg(palette.chrome)
         .border_t_1()
         .border_color(palette.border)
-}
-
-/// A modal scrim which blocks pointer and wheel events from reaching the
-/// background. It does not handle Escape, Tab, dismissal, or focus.
-///
-/// `available` is the size of the containing area (normally the window's
-/// viewport). Explicit pixel limits let the card shrink even where a percentage
-/// maximum height would not resolve against an auto-sized flex parent. Header
-/// and footer still need to fit inside the available height themselves.
-pub fn modal_layer(overlay: Hsla, available: Size<Pixels>, card: impl IntoElement + Styled) -> Div {
-    let inset = f32::from(DIALOG_OVERLAY_PAD) * 2.;
-    let max_width = px((f32::from(available.width) - inset).max(0.));
-    let max_height = px((f32::from(available.height) - inset).max(0.));
-    div()
-        .absolute()
-        .inset_0()
-        .flex()
-        .items_center()
-        .justify_center()
-        .p(DIALOG_OVERLAY_PAD)
-        .occlude()
-        .on_scroll(|_, _, cx| cx.stop_propagation())
-        .bg(overlay)
-        .child(card.max_w(max_width).max_h(max_height))
 }

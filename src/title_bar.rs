@@ -24,6 +24,20 @@ pub fn title_bar(
     title: impl Into<String>,
     menu: Option<gpui_kit::AnyElement>,
 ) -> TitleBar {
+    title_bar_with_action(palette, window, icon, title, menu, None)
+}
+
+/// Builds the title bar with an optional trailing action placed inside the
+/// expanding caption area, immediately before the window controls. Keeping the
+/// action inside that area makes it participate in its width calculation.
+pub fn title_bar_with_action(
+    palette: &Palette,
+    window: &Window,
+    icon: IconName,
+    title: impl Into<String>,
+    menu: Option<gpui_kit::AnyElement>,
+    action: Option<gpui_kit::AnyElement>,
+) -> TitleBar {
     let look = title_bar_look(palette, window.is_window_active());
 
     let app_icon = div()
@@ -38,10 +52,11 @@ pub fn title_bar(
         .min_w_0()
         .flex()
         .items_center()
-        .justify_center()
         .overflow_hidden()
         .child(
             div()
+                .flex_1()
+                .text_center()
                 .min_w_0()
                 .max_w_full()
                 .font_weight(FontWeight::MEDIUM)
@@ -50,7 +65,10 @@ pub fn title_bar(
                 .overflow_hidden()
                 .text_ellipsis()
                 .child(title.into()),
-        );
+        )
+        .when_some(action, |this, action| {
+            this.child(div().flex_none().flex().items_center().px_1().child(action))
+        });
 
     // The active caption is the role with a faint vertical bend (darker at the
     // top edge, the colour at the bottom), the inactive one is the flat `chrome`

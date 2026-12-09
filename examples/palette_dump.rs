@@ -18,11 +18,11 @@ use gpui_kit::component::theme::ThemeMode;
 use gpui_kit::rgb;
 use gpui_kit_theme::checks;
 use gpui_kit_theme::color::to_hex;
+use gpui_kit_theme::list;
 use gpui_kit_theme::palette::{Palette, palette_with};
 use gpui_kit_theme::roles::{self, RowLook};
 use gpui_kit_theme::tokens::{
-    CURSOR_BAR, FOCUS_RING, MARK_BAR, MARK_SLOT, PANE_UNDERLINE, RADIUS_CONTROL, RADIUS_SURFACE,
-    ROW_HEIGHT_REMS, SHADOW, TEXT_REMS,
+    FOCUS_RING, PANE_UNDERLINE, RADIUS_CONTROL, RADIUS_SURFACE, ROW_HEIGHT_REMS, SHADOW, TEXT_REMS,
 };
 use serde_json::{Value, json};
 
@@ -190,9 +190,7 @@ fn theme_dump(mode: ThemeMode, accent: Hsla, palette: &Palette) -> Value {
         "tokens": {
             "text_rems": TEXT_REMS,
             "row_height_rems": ROW_HEIGHT_REMS,
-            "mark_bar_px": f32::from(MARK_BAR),
-            "mark_slot_px": f32::from(MARK_SLOT),
-            "cursor_bar_px": f32::from(CURSOR_BAR),
+            "inactive_cursor_opacity": list::INACTIVE_CURSOR_OPACITY,
             "pane_underline_px": f32::from(PANE_UNDERLINE),
             "radius_control": RADIUS_CONTROL,
             "radius_surface": RADIUS_SURFACE,
@@ -204,10 +202,9 @@ fn theme_dump(mode: ThemeMode, accent: Hsla, palette: &Palette) -> Value {
 
 fn row_dump(look: RowLook, palette: &Palette) -> Value {
     json!({
-        "fill": to_hex(roles::row_background(look, palette)),
-        "text": to_hex(roles::row_foreground(look, palette)),
-        "name": to_hex(roles::row_name_foreground(look, palette)),
-        "bar": roles::mark_bar(look, palette).map(to_hex),
+        "fill": to_hex(list::row_background(look, palette)),
+        "text": to_hex(list::row_foreground(look, palette)),
+        "name": to_hex(list::row_name_foreground(look, palette)),
     })
 }
 

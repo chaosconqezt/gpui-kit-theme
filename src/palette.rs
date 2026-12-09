@@ -331,9 +331,42 @@ pub struct ThemeDocuments {
     pub gray_dark: ThemeConfig,
     pub gray_light: ThemeConfig,
     pub radii: Radii,
+    pub(crate) extra: std::collections::BTreeMap<&'static str, (ThemeConfig, ThemeConfig)>,
+}
+
+fn extra_documents()
+-> Result<std::collections::BTreeMap<&'static str, (ThemeConfig, ThemeConfig)>, String> {
+    crate::preferences::EXTRA_DOCUMENTS
+        .iter()
+        .map(|(preference, dark, light)| {
+            Ok((
+                preference.id(),
+                (ThemeConfig::parse(dark)?, ThemeConfig::parse(light)?),
+            ))
+        })
+        .collect()
 }
 
 impl ThemeDocuments {
+    /// Parses every family document compiled into the binary and applies an
+    /// optional `custom-theme.json` overlay sitting inside `config_dir` (or
+    /// next to `config_file` when a file path is passed).
+    ///
+    /// A missing overlay file is silently ignored (`Ok`), so every family
+    /// application can load user overrides with one shared call.
+    pub fn load_with_optional_overlay(path: &Path) -> Result<Self, String> {
+        let documents = Self::embedded()?;
+        let overlay_path = if path.extension().is_some() {
+            path.with_file_name("custom-theme.json")
+        } else {
+            path.join("custom-theme.json")
+        };
+        match crate::ThemeOverlay::load(&overlay_path)? {
+            Some(overlay) => documents.with_overlay(&overlay),
+            None => Ok(documents),
+        }
+    }
+
     /// Parses every family document compiled into the binary.
     pub fn embedded() -> Result<Self, String> {
         let dark = ThemeConfig::embedded()?;
@@ -344,6 +377,7 @@ impl ThemeDocuments {
             gray_dark: crate::gray::gray_config(&dark, true, crate::gray::GRAY_SHADE),
             gray_light: crate::gray::gray_config(&light, false, crate::gray::GRAY_SHADE),
             radii: Radii::default(),
+            extra: extra_documents()?,
         })
     }
 
@@ -364,15 +398,19 @@ impl ThemeDocuments {
             dark,
             light,
             radii: Radii::default(),
+            extra: extra_documents()?,
         })
     }
 
     /// The dark and light documents the preference paints with.
     pub(crate) fn pair(&self, preference: crate::ThemePreference) -> (&ThemeConfig, &ThemeConfig) {
-        if preference == crate::ThemePreference::Gray {
-            (&self.gray_dark, &self.gray_light)
-        } else {
-            (&self.dark, &self.light)
+        match preference.normalize() {
+            crate::ThemePreference::Gray => (&self.gray_dark, &self.gray_light),
+            other => self
+                .extra
+                .get(other.id())
+                .map(|(dark, light)| (dark, light))
+                .unwrap_or((&self.dark, &self.light)),
         }
     }
 }
@@ -1183,14 +1221,14 @@ mod tests {
         let mut palette =
             palette_with(Hsla::from(rgb(0xEA_00_5E)), ThemeMode::Light).expect("family palette");
         let mark = palette.mark;
-        let name = roles::marked_name(&palette);
+        let name = roles::mark_color(&palette);
 
         palette.set_accent(Hsla::from(rgb(0x00_78_D4)), None, None);
 
         assert_eq!(palette.mark, mark);
-        assert_eq!(roles::marked_name(&palette), name);
+        assert_eq!(roles::mark_color(&palette), name);
         assert_eq!(
-            roles::row_background(
+            crate::list::row_background(
                 RowLook {
                     marked: true,
                     ..RowLook::default()
@@ -1255,6 +1293,34 @@ mod tests {
             palette.accent = accent;
             let pressed = palette.to_theme_color(mode).primary_active;
             assert!(pressed.l < accent.l, "{mode:?}: pressed must be darker");
+        }
+    }
+}
+
+#[cfg(test)]
+mod discovered_theme_tests {
+    use super::ThemeDocuments;
+    use crate::{ThemeOverlay, ThemePreference};
+
+    #[test]
+    fn every_discovered_pair_is_in_menu_and_accepts_the_overlay() {
+        let documents = ThemeDocuments::embedded().expect("valid bundled theme documents");
+        let overlay =
+            ThemeOverlay::parse(r##"{"dark":{"accent":"#123456"},"light":{"accent":"#654321"}}"##)
+                .unwrap();
+        let overlaid = documents.clone().with_overlay(&overlay).unwrap();
+        for (preference, _, _) in crate::preferences::EXTRA_DOCUMENTS {
+            assert!(
+                ThemePreference::options()
+                    .iter()
+                    .any(|(choice, _)| choice == preference)
+            );
+            assert!(documents.extra.contains_key(preference.id()));
+            let (dark, light) = overlaid.pair(*preference);
+            assert_eq!(dark.accent, "#123456");
+            assert_eq!(light.accent, "#654321");
+            assert!(preference.uses_document_surfaces());
+            assert!(preference.follows_system());
         }
     }
 }

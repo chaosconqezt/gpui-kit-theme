@@ -21,19 +21,20 @@ mod text_window;
 mod tn_view;
 
 use gpui_kit::component::{
-    Disableable as _, FocusableExt as _, Icon, IconName, Sizable as _, TitleBar, WindowExt as _,
+    Disableable as _, Icon, IconName, Sizable as _, TitleBar, WindowExt as _,
     alert::Alert,
-    button::{Button, ButtonVariants as _},
+    button::ButtonVariants as _,
     checkbox::Checkbox,
     dialog::DialogFooter,
     h_flex,
     input::{Input, InputEvent, InputState},
-    menu::PopupMenu,
+    menu::{PopupMenu, PopupMenuItem},
     radio::RadioGroup,
     switch::Switch,
     tab::{Tab, TabBar},
     v_flex,
 };
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, DismissEvent, Entity, FocusHandle, Focusable as _,
     FontWeight, Hsla, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
@@ -44,12 +45,12 @@ use gpui_kit_theme::{
     Overrides, Palette, TextToken as _, ThemeDocuments, ThemePreference, active_palette, apply,
     checks,
     color::to_hex,
-    controls, embedded_documents, list,
+    controls, embedded_documents, list, menu as theme_menu,
     roles::{self, RowLook},
     tokens::{
-        ACTION_BUTTON_WIDTH, BAND_HEIGHT, BAND_HEIGHT_REMS, FOCUS_RING, MARK_BAR, MARK_SLOT,
-        PANE_HEADER_HEIGHT, PANE_HEADER_HEIGHT_REMS, PANE_UNDERLINE, RADIUS_CONTROL,
-        RADIUS_SURFACE, ROW_HEIGHT, ROW_HEIGHT_REMS, SHADOW, TEXT_REMS,
+        ACTION_BUTTON_WIDTH, BAND_HEIGHT, BAND_HEIGHT_REMS, FOCUS_RING, PANE_HEADER_HEIGHT,
+        PANE_HEADER_HEIGHT_REMS, PANE_UNDERLINE, RADIUS_CONTROL, RADIUS_SURFACE, ROW_HEIGHT,
+        ROW_HEIGHT_REMS, SHADOW, TEXT_REMS,
     },
 };
 
@@ -103,10 +104,6 @@ gpui_kit::actions!(
         SampleParam0,
         SampleParam1,
         ShowPalette,
-        ThemeSystem,
-        ThemeLight,
-        ThemeDark,
-        ThemeGray,
         AboutTheme
     ]
 );
@@ -117,16 +114,9 @@ fn frameless_input(
     id: &'static str,
     label: impl Into<gpui_kit::SharedString>,
 ) -> Input {
-    Input::new(state)
+    gpui_kit_theme::controls::frameless_input(state)
         .id(id)
         .aria_label(label)
-        .with_size(gpui_kit_theme::CONTROL_SIZE)
-        .appearance(false)
-        .bordered(false)
-        .focus_bordered(false)
-        .focus_ring(false)
-        .w_full()
-        .px_0()
 }
 
 /// The action behind one page entry in the `Вид` menu.
@@ -335,8 +325,9 @@ impl Checker {
 
     fn open_menu_at(&mut self, idx: usize, window: &mut Window, cx: &mut Context<Self>) {
         let page = self.page;
-        let preference = self.preference;
-        let popup = PopupMenu::build(window, cx, move |menu, _, _| match idx {
+        let preference = self.preference.normalize();
+        let entity = cx.entity();
+        let popup = PopupMenu::build(window, cx, move |menu, window, _| match idx {
             0 => menu
                 .menu("Проверить палитру", Box::new(ShowPalette))
                 .separator()
@@ -348,27 +339,20 @@ impl Checker {
                 }
                 menu
             }
-            2 => menu
-                .menu_with_check(
-                    "Как в системе",
-                    preference.follows_system(),
-                    Box::new(ThemeSystem),
-                )
-                .menu_with_check(
-                    "Светлая",
-                    preference == ThemePreference::Light,
-                    Box::new(ThemeLight),
-                )
-                .menu_with_check(
-                    "Тёмная",
-                    preference == ThemePreference::Dark,
-                    Box::new(ThemeDark),
-                )
-                .menu_with_check(
-                    "Серая",
-                    preference == ThemePreference::Gray,
-                    Box::new(ThemeGray),
-                ),
+            2 => {
+                let mut menu = menu;
+                for &(choice, title) in ThemePreference::options() {
+                    let target = entity.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(title)
+                            .checked(preference == choice)
+                            .on_click(window.listener_for(&target, move |this, _, window, cx| {
+                                this.set_preference(choice, window, cx);
+                            })),
+                    );
+                }
+                menu
+            }
             _ => menu.menu("О семейной теме", Box::new(AboutTheme)),
         });
         let focus = popup.read(cx).focus_handle(cx);
@@ -433,21 +417,11 @@ impl Checker {
     }
 
     fn preference_index(&self) -> usize {
-        match self.preference {
-            ThemePreference::System => 0,
-            ThemePreference::Light => 1,
-            ThemePreference::Dark => 2,
-            ThemePreference::Gray => 3,
-        }
+        self.preference.index()
     }
 
     fn preference_label(&self) -> &'static str {
-        match self.preference {
-            ThemePreference::System => "как в системе",
-            ThemePreference::Light => "светлая",
-            ThemePreference::Dark => "тёмная",
-            ThemePreference::Gray => "серая",
-        }
+        self.preference.label()
     }
 
     fn rendered_mode(&self, palette: &Palette) -> &'static str {
@@ -562,18 +536,13 @@ impl Checker {
                     .small()
                     .selected_index(self.preference_index())
                     .on_click(cx.listener(|this, index, window, cx| {
-                        let preference = match *index {
-                            1 => ThemePreference::Light,
-                            2 => ThemePreference::Dark,
-                            3 => ThemePreference::Gray,
-                            _ => ThemePreference::System,
-                        };
-                        this.set_preference(preference, window, cx);
+                        this.set_preference(ThemePreference::from_index(*index), window, cx);
                     }))
-                    .child(Tab::new().label("Система"))
-                    .child(Tab::new().label("Светлая"))
-                    .child(Tab::new().label("Тёмная"))
-                    .child(Tab::new().label("Серая")),
+                    .children(
+                        ThemePreference::options()
+                            .iter()
+                            .map(|(_, title)| Tab::new().label(*title)),
+                    ),
             )
     }
 
@@ -694,18 +663,6 @@ impl Render for Checker {
                 }))
                 .on_action(cx.listener(|this, _: &SampleParam1, _, cx| {
                     this.toggle_sample_check(5, 1, cx);
-                }))
-                .on_action(cx.listener(|this, _: &ThemeSystem, window, cx| {
-                    this.set_preference(ThemePreference::System, window, cx);
-                }))
-                .on_action(cx.listener(|this, _: &ThemeLight, window, cx| {
-                    this.set_preference(ThemePreference::Light, window, cx);
-                }))
-                .on_action(cx.listener(|this, _: &ThemeDark, window, cx| {
-                    this.set_preference(ThemePreference::Dark, window, cx);
-                }))
-                .on_action(cx.listener(|this, _: &ThemeGray, window, cx| {
-                    this.set_preference(ThemePreference::Gray, window, cx);
                 }))
                 .on_action(cx.listener(|this, _: &AboutTheme, window, cx| {
                     this.set_page(Page::Palette, window, cx);
@@ -1347,7 +1304,6 @@ impl Checker {
                     .border_b_1()
                     .border_color(palette.border)
                     .text_color(palette.text_muted)
-                    .child(div().w(MARK_SLOT).flex_shrink_0())
                     .child(div().flex_1().child("Имя"))
                     .child(div().w_20().text_right().child("Размер"))
                     .child(div().w_20().text_right().child("Упакован"))
@@ -1688,7 +1644,7 @@ impl Checker {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let list_report = checks::run_list_rows(palette);
+        let list_report = checks::run(palette);
         v_flex()
             .size_full()
             .min_h_0()
@@ -1700,6 +1656,7 @@ impl Checker {
                     .p_3()
                     .gap_3()
                     .child(self.component_buttons(palette))
+                    .child(self.component_menu_preview(palette, cx))
                     .child(
                         h_flex()
                             .items_start()
@@ -1709,7 +1666,7 @@ impl Checker {
                     )
                     .child(self.component_feedback(palette))
                     .child(self.rows_section(palette))
-                    .child(self.checks_section(palette, &list_report, "Проверки новых строк")),
+                    .child(self.checks_section(palette, &list_report, "Проверки палитры и строк")),
             )
     }
 
@@ -1728,7 +1685,7 @@ impl Checker {
                             .primary()
                             .on_click(|_, window, cx| open_sample_dialog(window, cx)),
                     )
-                    .child(controls::action_button("c-default", "Default"))
+                    .child(controls::action_button("c-default", "Обычная (outline)"))
                     .child(controls::action_button("c-danger", "Danger").danger())
                     .child(controls::action_button("c-warning", "Warning").warning())
                     .child(controls::action_button("c-success", "Success").success())
@@ -1749,7 +1706,11 @@ impl Checker {
                             .outline(),
                     )
                     .child(controls::action_button("c-ghost", "Ghost").ghost())
-                    .child(controls::action_button("c-text", "Text").text()),
+                    .child(controls::action_button("c-text", "Text").text())
+                    .child(controls::toggle_look(
+                        controls::action_button("c-toggle-on", "Тумблер вкл"),
+                        true,
+                    )),
             )
             .child(
                 h_flex()
@@ -1759,10 +1720,8 @@ impl Checker {
                     .child(controls::action_button("c-loading", "Loading").loading(true))
                     .child(controls::action_button("c-icon", "С иконкой").icon(IconName::Search))
                     .child(
-                        Button::new("c-icon-only")
-                            .small()
+                        controls::icon_button("c-icon-only", IconName::Settings2)
                             .ghost()
-                            .icon(IconName::Settings2)
                             .accessibility_label("Настройки")
                             .tooltip("Настройки"),
                     )
@@ -1809,6 +1768,14 @@ impl Checker {
                             .on_click(|_, window, cx| open_sample_dialog(window, cx)),
                     )
                     .child(
+                        controls::toggle_look(
+                            controls::icon_button("family-icon-toggle", IconName::CircleCheck),
+                            true,
+                        )
+                        .accessibility_label("Активный тумблер")
+                        .tooltip("Активный тумблер"),
+                    )
+                    .child(
                         controls::icon_button("family-icon-disabled", IconName::Settings2)
                             .ghost()
                             .accessibility_label("Настройки недоступны")
@@ -1816,10 +1783,110 @@ impl Checker {
                             .on_click(|_, window, cx| open_sample_dialog(window, cx)),
                     ),
             )
+            .child(
+                h_flex()
+                    .w_full()
+                    .border_1()
+                    .border_color(palette.border)
+                    .rounded(px(RADIUS_CONTROL))
+                    .overflow_hidden()
+                    .children(
+                        [
+                            "F3 Просмотр",
+                            "F4 Правка",
+                            "F5 Копировать",
+                            "F6 Переместить",
+                            "F7 Каталог",
+                            "F8 Удалить",
+                        ]
+                        .into_iter()
+                        .enumerate()
+                        .map(|(index, label)| {
+                            controls::bar_flex_button(("family-fbar", index), label)
+                                .when(index < 5, |this| {
+                                    this.border_r_1().border_color(palette.border)
+                                })
+                                .text_color(palette.text)
+                        }),
+                    ),
+            )
             .child(hint(
                 "Нажмите «Фокус» или перейдите к кнопке клавишей Tab.",
                 palette,
             ))
+    }
+
+    fn component_menu_preview(
+        &self,
+        palette: &Palette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let sections = [
+            ("files", "Файлы"),
+            ("mark", "Выделение"),
+            ("view", "Вид"),
+            ("help", "Справка"),
+        ];
+        let section_x = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let bar = theme_menu::menu_bar(
+            &sections,
+            &["help"],
+            Some(0),
+            false,
+            palette.text,
+            palette,
+            section_x,
+            cx,
+            |_, _, _, _| {},
+            |_, _, _| {},
+        );
+        let items = vec![
+            theme_menu::DropdownItem::new("Свойства…")
+                .shortcut(Some("Alt+Enter"))
+                .selected(true)
+                .item(Some(0)),
+            theme_menu::DropdownItem::new("Текущая тема")
+                .marked(true)
+                .item(Some(1)),
+            theme_menu::DropdownItem::separator(),
+            theme_menu::DropdownItem::new("Комментарий к файлу…").missing(true),
+            theme_menu::DropdownItem::new("Переименовать")
+                .shortcut(Some("Shift+F6"))
+                .item(Some(2)),
+        ];
+        let popup_h = theme_menu::dropdown_height(&items, theme_menu::dropdown_row_px(15.0)) + 16.0;
+        let popup = theme_menu::dropdown(
+            items,
+            8.0,
+            4.0,
+            palette,
+            None,
+            cx,
+            |_, _, _| {},
+            |_, _, _, _| {},
+        );
+        controls::section_card(palette)
+            .gap_2()
+            .child(section_title(
+                "Семейное меню (полоса и раскрывашка)",
+                palette,
+            ))
+            .child(
+                div()
+                    .border_1()
+                    .border_color(palette.border)
+                    .rounded(px(RADIUS_CONTROL))
+                    .overflow_hidden()
+                    .child(bar)
+                    .child(
+                        div()
+                            .relative()
+                            .w_full()
+                            .h(px(popup_h))
+                            .bg(palette.content)
+                            .child(popup),
+                    ),
+            )
     }
 
     fn component_fields(
@@ -2046,45 +2113,41 @@ impl Checker {
 
     fn palette_page(&self, palette: &Palette) -> impl IntoElement {
         let report = checks::run(palette);
-        let list_report = checks::run_list_rows(palette);
         let surfaces = [
-            ("window", palette.window),
-            ("content", palette.content),
-            ("chrome", palette.chrome),
-            ("title_bar", palette.title_bar),
-            ("panel", palette.panel),
-            ("control", palette.control),
-            ("control_hover", palette.control_hover),
-            ("border", palette.border),
+            ("window", Some(palette.window)),
+            ("content", Some(palette.content)),
+            ("chrome", Some(palette.chrome)),
+            ("title_bar", Some(palette.title_bar)),
+            ("panel", Some(palette.panel)),
+            ("control", Some(palette.control)),
+            ("control_hover", Some(palette.control_hover)),
+            ("border", Some(palette.border)),
         ];
         let roles = [
-            ("text", palette.text),
-            ("text_muted", palette.text_muted),
-            ("text_on_accent", palette.text_on_accent),
-            ("accent", palette.accent),
+            ("text", Some(palette.text)),
+            ("text_muted", Some(palette.text_muted)),
+            ("text_on_accent", Some(palette.text_on_accent)),
+            ("accent", Some(palette.accent)),
             (
                 "accent_hover",
-                palette.accent_hover.unwrap_or(palette.accent),
+                Some(palette.accent_hover.unwrap_or(palette.accent)),
             ),
-            ("link", palette.link),
-            ("row_alt", palette.row_alt),
-            ("row_hover", palette.row_hover),
-            ("row_selected", palette.row_selected),
+            ("link", Some(palette.link)),
+            ("row_alt", Some(palette.row_alt)),
+            ("row_hover", Some(palette.row_hover)),
+            ("row_selected", Some(palette.row_selected)),
             (
                 "framework_selection",
-                palette.framework_selection.unwrap_or(palette.row_selected),
+                Some(palette.framework_selection.unwrap_or(palette.row_selected)),
             ),
-            ("info", palette.info),
-            ("success", palette.success),
-            ("warning", palette.warning),
-            ("destructive", palette.destructive),
-            ("danger", palette.danger),
-            ("folder", palette.folder),
-            ("mark", palette.mark),
-            (
-                "mark_on_cursor (основа)",
-                palette.mark_on_cursor.unwrap_or(palette.text),
-            ),
+            ("info", Some(palette.info)),
+            ("success", Some(palette.success)),
+            ("warning", Some(palette.warning)),
+            ("destructive", Some(palette.destructive)),
+            ("danger", Some(palette.danger)),
+            ("folder", Some(palette.folder)),
+            ("mark", Some(palette.mark)),
+            ("mark_on_cursor (основа)", palette.mark_on_cursor),
         ];
 
         v_flex()
@@ -2103,8 +2166,7 @@ impl Checker {
                     .child(self.palette_section("Поверхности", &surfaces, palette))
                     .child(self.palette_section("Роли", &roles, palette))
                     .child(self.rows_section(palette))
-                    .child(self.checks_section(palette, &list_report, "Проверки новых строк"))
-                    .child(self.checks_section(palette, &report, "Прежние проверки ролей"))
+                    .child(self.checks_section(palette, &report, "Проверки палитры и строк"))
                     .child(self.tokens_section(palette)),
             )
     }
@@ -2112,7 +2174,7 @@ impl Checker {
     fn palette_section(
         &self,
         title: &'static str,
-        entries: &[(&'static str, Hsla)],
+        entries: &[(&'static str, Option<Hsla>)],
         palette: &Palette,
     ) -> impl IntoElement {
         let mut rows = v_flex().gap_2();
@@ -2150,12 +2212,12 @@ impl Checker {
             } else {
                 IconName::CircleX
             };
-            let detail = serde_json::to_string(&check.detail).unwrap_or_default();
+            let detail = serde_json::to_string_pretty(&check.detail).unwrap_or_default();
             list = list.child(
                 h_flex()
-                    .h(ROW_HEIGHT)
                     .gap_2()
-                    .items_center()
+                    .items_start()
+                    .py_1()
                     .child(Icon::new(icon).xsmall().text_color(color))
                     .child(div().w_56().flex_shrink_0().child(check.id))
                     .child(
@@ -2169,7 +2231,6 @@ impl Checker {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .truncate()
                             .text_color(palette.text_muted)
                             .child(detail),
                     ),
@@ -2214,8 +2275,6 @@ impl Checker {
                 "PANE_HEADER_HEIGHT",
                 format!("{PANE_HEADER_HEIGHT_REMS:.4} rem"),
             ),
-            ("MARK_BAR", format!("{:.0} px", f32::from(MARK_BAR))),
-            ("MARK_SLOT", format!("{:.0} px", f32::from(MARK_SLOT))),
             (
                 "PANE_UNDERLINE",
                 format!("{:.0} px", f32::from(PANE_UNDERLINE)),
@@ -2283,7 +2342,6 @@ fn compare_head(palette: &Palette) -> impl IntoElement {
         .border_b_1()
         .border_color(palette.border)
         .text_color(palette.text_muted)
-        .child(div().w(MARK_SLOT).flex_shrink_0())
         .child(div().flex_1().child("Файл"))
         .child(div().w_32().flex_shrink_0().child("Статус"))
         .child(
@@ -2326,7 +2384,6 @@ fn compare_row(
     };
 
     list::table_row(palette, background)
-        .child(div().w(MARK_SLOT).flex_shrink_0())
         .child(
             h_flex()
                 .flex_1()
@@ -2499,7 +2556,6 @@ fn archive_row(
     };
 
     list::table_row(palette, background)
-        .child(div().w(MARK_SLOT).flex_shrink_0())
         .child(
             h_flex()
                 .flex_1()
@@ -2558,7 +2614,40 @@ fn property_row(label: &'static str, value: &'static str, palette: &Palette) -> 
         )
 }
 
-fn swatch(palette: &Palette, name: &'static str, color: Hsla) -> impl IntoElement {
+fn swatch(palette: &Palette, name: &'static str, color: Option<Hsla>) -> gpui_kit::Div {
+    let Some(color) = color else {
+        // No role resolved (high contrast): show the empty slot instead of a
+        // borrowed colour so the swatch cannot masquerade as the role value.
+        return h_flex()
+            .w_48()
+            .flex_shrink_0()
+            .p_1()
+            .gap_2()
+            .items_center()
+            .bg(palette.content)
+            .border_1()
+            .border_color(palette.border)
+            .rounded(px(RADIUS_CONTROL))
+            .child(
+                div()
+                    .w_8()
+                    .h_8()
+                    .flex_shrink_0()
+                    .border_1()
+                    .border_color(palette.border)
+                    .rounded(px(RADIUS_CONTROL)),
+            )
+            .child(
+                v_flex()
+                    .min_w_0()
+                    .child(div().truncate().text_color(palette.text).child(name))
+                    .child(
+                        div()
+                            .text_color(palette.text_muted)
+                            .child("не задана — только системные цвета"),
+                    ),
+            );
+    };
     h_flex()
         .w_48()
         .flex_shrink_0()

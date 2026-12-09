@@ -9,9 +9,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::component::theme::ActiveTheme as _;
-use gpui_kit::component::{
-    Disableable as _, IconName, Selectable as _, Sizable as _, TitleBar, h_flex, v_flex,
-};
+use gpui_kit::component::{Disableable as _, IconName, Sizable as _, TitleBar, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, Bounds, Context, DismissEvent, Entity, FocusHandle, Focusable as _, Keystroke,
@@ -20,7 +18,7 @@ use gpui_kit::{
 };
 use gpui_kit_theme::{
     Palette, TextToken as _, active_palette, controls, dialog, roles,
-    tokens::{DIALOG_WIDTH, RADIUS_CONTROL, ROW_HEIGHT},
+    tokens::{DIALOG_WIDTH, RADIUS_CONTROL, ROW_HEIGHT, TOOLBAR_CONTROL},
     window as family_window,
 };
 
@@ -553,6 +551,7 @@ impl TextWindow {
                 },
                 0,
             )
+            .primary()
             .on_click(cx.listener(move |this, _, window, cx| match pending {
                 Pending::Close => {
                     if this.save(cx) {
@@ -596,7 +595,7 @@ impl TextWindow {
             .child(dialog::body("text-confirm-body", &self.dialog_scroll, body))
             .child(footer);
         Some(
-            dialog::modal_layer(cx.theme().overlay, window.viewport_size(), card)
+            dialog::shell_layer("text-confirm-layer", cx.theme().overlay, true, false, card)
                 .into_any_element(),
         )
     }
@@ -660,9 +659,8 @@ impl Render for TextWindow {
         });
         let mut header = h_flex()
             .w_full()
-            .min_h(ROW_HEIGHT)
-            .px_1()
-            .py_0p5()
+            .min_h(TOOLBAR_CONTROL)
+            .px_2()
             .gap_1()
             .items_center()
             .flex_wrap()
@@ -670,16 +668,17 @@ impl Render for TextWindow {
             .border_b_1()
             .border_color(palette.border)
             .child(
-                controls::text_button(
-                    "text-reading",
-                    if self.reading {
-                        "Выйти (F11)"
-                    } else {
-                        "Читать (F11)"
-                    },
+                controls::toggle_look(
+                    controls::toolbar_button(
+                        "text-reading",
+                        if self.reading {
+                            "Выйти (F11)"
+                        } else {
+                            "Читать (F11)"
+                        },
+                    ),
+                    self.reading,
                 )
-                .ghost()
-                .selected(self.reading)
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.reading = !this.reading;
                     this.text.read(cx).focus_handle(cx).focus(window, cx);
@@ -689,8 +688,8 @@ impl Render for TextWindow {
         if !self.reading {
             if self.editable {
                 header = header.child(
-                    controls::text_button("text-save", "Сохранить (F2)")
-                        .outline()
+                    controls::toolbar_button("text-save", "Сохранить (F2)")
+                        .ghost()
                         .disabled(!dirty)
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.save(cx);
@@ -699,8 +698,8 @@ impl Render for TextWindow {
                 );
             }
             header = header.child(
-                controls::text_button("text-reload", "Перечитать (F5)")
-                    .outline()
+                controls::toolbar_button("text-reload", "Перечитать (F5)")
+                    .ghost()
                     .on_click(cx.listener(|this, _, window, cx| this.request_reload(window, cx))),
             );
         }

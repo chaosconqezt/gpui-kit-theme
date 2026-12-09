@@ -1,0 +1,3 @@
+# Additional family themes
+
+Create a directory named with a unique lowercase ASCII identifier (letters, digits, underscore). Put `title.txt` (UTF-8), `dark.json` and `light.json` inside. JSON files use the same schema as `../family-dark.json` and `../family-light.json`. Rebuild each application: the shared crate discovers and embeds every complete directory, adds its name to the common menu and preserves its identifier in settings. No application code changes are needed. Delete the directory and rebuild to remove a theme; an unavailable saved identifier falls back to System. Each application's optional `custom-theme.json` overlay also applies to these documents. Themes follow the system light/dark mode, but use their own document surfaces.

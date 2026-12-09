@@ -8,7 +8,7 @@ order: -13
 
 This guide describes the application architecture and code patterns that have
 proved durable in GPUI Kit. It is written for both engineers and coding
-agents. Read [Design Guides](https://gpui-kit.com/docs/design-guides) first: code structure should
+agents. Read the family UI guide (`../../ui/SKILL.md`) first: code structure should
 preserve product intent, not replace it.
 
 This is a normative guide. **Must** marks lifecycle, correctness, or ecosystem
@@ -802,8 +802,8 @@ must use current, compilable APIs and show stable IDs. Document defaults,
 platform limitations, focus behavior, callback ordering, and any requirement
 to call `notify`, `emit`, or a theme synchronization method.
 
-Follow the [interface-language rules](https://gpui-kit.com/docs/design-guides#interface-language) for
-labels, commands, confirmation dialogs, capitalization, and ellipses. Keep one
+Follow the family UI guide (`../../ui/SKILL.md` §15) for
+labels, commands, and confirmation dialogs. Keep one
 canonical term for each domain object, command, and state.
 
 Translation keys describe stable intent (`dialog.delete_project.title`), not a
@@ -821,26 +821,11 @@ component with realistic content, text expansion, and application zoom.
 
 ## Testing strategy
 
-Test at the lowest layer that can prove the behavior:
+In this desktop family (`../../ui/SKILL.md` §17–18):
 
-1. pure tests for state transitions, geometry, parsing, and ordering;
-2. GPUI context tests for entities, events, and subscriptions;
-3. `VisualTestContext` interaction tests for focus, keyboard, pointer, layout,
-   and rendered state;
-4. example or application smoke tests for complete workflows.
-
-For an interactive component, cover the semantic contract rather than its
-implementation details: pointer and keyboard activation, controlled value
-changes, disabled behavior, focus movement, event count/order, stable identity,
-and important empty or failure states. Add a regression test before fixing a
-bug whenever the failure can be reproduced deterministically.
-
-For UI behavior that depends on the real window system, test through the
-accessibility tree by role, label, value, enabled state, focus, and selection.
-Re-read the tree after every state-changing action because element indexes are
-snapshots. Use screenshots for visual facts the semantic tree cannot express;
-use coordinate input only as a fallback. Report automated and manual evidence
-separately.
+1. write ordinary Rust `#[test]` for pure state transitions, geometry, parsing, ordering, and source-level UI rules;
+2. **never** write or run GUI test harnesses (`#[gpui_kit::test]`, `TestAppContext`, `VisualTestContext`);
+3. verify visual and window behavior via `theme_check` and human checklist review.
 
 ## Performance rules
 

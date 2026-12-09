@@ -48,6 +48,9 @@ pub struct Node {
     /// Their text is only a preview, not the contents of a real large file.
     pub virtual_size: Option<u64>,
     pub modified: u64,
+    /// Windows-style attribute bits; the mock never interprets them (hidden
+    /// files stay visible), they are only shown and toggled by «Свойства».
+    pub attributes: u8,
 }
 
 impl Node {
@@ -81,9 +84,13 @@ impl MemoryFs {
                 id,
                 parent,
                 name: name.to_string(),
-                kind,
+                kind: kind.clone(),
                 virtual_size: None,
                 modified: self.clock,
+                attributes: match &kind {
+                    NodeKind::Directory => 0,
+                    NodeKind::File(_) => ATTR_ARCHIVE,
+                },
             },
         );
         id
@@ -275,6 +282,10 @@ fn valid_name(name: &str) -> Result<&str, String> {
     let name = name.trim();
     if name.is_empty() || name == "." || name == ".." {
         return Err("Введите имя".into());
+    }
+    // Windows forbids a trailing dot or space in every component.
+    if name.ends_with('.') || name.ends_with(' ') {
+        return Err("Имя не может заканчиваться точкой или пробелом".into());
     }
     if name
         .chars()
@@ -1060,6 +1071,9 @@ impl MockTn {
         (ids.len(), ids.into_iter().map(|id| self.fs.size(id)).sum())
     }
 
+    /// Name-only search used by the mock's tests; the stand itself calls
+    /// [`Self::search_with_options`] so the example binary has no dead door.
+    #[cfg(test)]
     pub fn search(&self, query: &str) -> Vec<NodeId> {
         if query.trim().is_empty() {
             return Vec::new();
@@ -2373,5 +2387,443 @@ mod tests {
         );
         assert!(model.compare_targets("Z:\\not-real").is_err());
         assert!(model.queue.is_empty());
+    }
+}
+
+// ---------------------------------------------------------------------------
+// File-operation dialogs support (added 2026-12-08, mirrors `tn-core::dialog`
+// for MASS_RENAME/MASK/SPLIT/PROPERTIES/REPORT semantics). Everything here is
+// pure in-memory logic; no real files are touched.
+// ---------------------------------------------------------------------------
+
+/// «Только чтение» in the virtual Windows-style attribute set.
+pub const ATTR_READONLY: u8 = 0b0001;
+/// «Скрытый»; the mock still shows hidden entries — the bit is only displayed.
+pub const ATTR_HIDDEN: u8 = 0b0010;
+/// «Системный».
+pub const ATTR_SYSTEM: u8 = 0b0100;
+/// «Архивный»; set on every file the fixture creates, like Windows does.
+pub const ATTR_ARCHIVE: u8 = 0b1000;
+
+/// Fate of one preview line; mirrors `tn_fs::massrename::RenameStatus`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RenameStatus {
+    /// The name changes and is free.
+    Change,
+    /// The rule leaves the name alone.
+    Unchanged,
+    /// The name is not acceptable (see `valid_name`).
+    Invalid,
+    /// Two plan lines produce the same name.
+    Duplicate,
+    /// The name is taken by another entry of the directory.
+    Taken,
+}
+
+impl RenameStatus {
+    /// Column glyph shown before the pair, like TN's preview.
+    pub fn mark(self) -> char {
+        match self {
+            Self::Change => '→',
+            Self::Unchanged => '=',
+            Self::Invalid | Self::Duplicate | Self::Taken => '!',
+        }
+    }
+}
+
+/// One line of the mass-rename preview.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RenamePreviewItem {
+    pub id: NodeId,
+    pub source: String,
+    pub to: String,
+    pub status: RenameStatus,
+}
+
+/// Whole preview of the mass-rename rule against the current selection.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RenamePreview {
+    pub items: Vec<RenamePreviewItem>,
+    pub changes: usize,
+    pub blocked: usize,
+    /// Counter field was filled but does not parse as up to nine ASCII digits.
+    /// TN treats the whole plan as broken in this case, and so does the mock.
+    pub counter_invalid: bool,
+}
+
+impl RenamePreview {
+    pub fn is_blocked(&self) -> bool {
+        self.blocked > 0 || self.counter_invalid
+    }
+}
+
+/// `700K`, `2M`, `1024` — bytes, kibibytes, mebibytes, gibibytes.
+/// Same rules as `tn-shell::parse_size`; `None` when nothing usable remains.
+pub fn parse_size(text: &str) -> Option<u64> {
+    let text = text.trim();
+    let (digits, factor) = match text.chars().last()? {
+        'K' | 'k' => (&text[..text.len() - 1], 1024u64),
+        'M' | 'm' => (&text[..text.len() - 1], 1024 * 1024),
+        'G' | 'g' => (&text[..text.len() - 1], 1024 * 1024 * 1024),
+        _ => (text, 1),
+    };
+    let value: u64 = digits.trim().parse().ok()?;
+    value.checked_mul(factor).filter(|size| *size > 0)
+}
+
+fn replace_ignore_case(text: &str, find: &str, replace: &str) -> String {
+    if find.is_empty() {
+        return text.to_string();
+    }
+    let lower_text = text.to_lowercase();
+    let lower_find = find.to_lowercase();
+    let mut result = String::with_capacity(text.len());
+    let mut rest = text;
+    let mut lower_rest = lower_text.as_str();
+    while let Some(index) = lower_rest.find(&lower_find) {
+        result.push_str(&rest[..index]);
+        result.push_str(replace);
+        rest = &rest[index + find.len()..];
+        lower_rest = &lower_rest[index + lower_find.len()..];
+    }
+    result.push_str(rest);
+    result
+}
+
+/// Counter field: all ASCII digits, at most nine; leading zeros set the width.
+/// Empty disables the counter; anything else is ignored like in TN.
+fn parse_counter_field(text: &str) -> Option<(u64, usize)> {
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    if text.len() > 9 || !text.chars().all(|character| character.is_ascii_digit()) {
+        return None;
+    }
+    text.parse::<u64>().ok().map(|start| (start, text.len()))
+}
+
+/// Name with the rename rule applied; the extension (last dot) is preserved.
+fn rename_target(name: &str, directory: bool, fields: &[String; 5], index: usize) -> String {
+    let (stem, extension) = if directory {
+        (name, "")
+    } else {
+        match name.rsplit_once('.') {
+            Some((stem, extension)) if !stem.is_empty() && !extension.is_empty() => {
+                (stem, &name[stem.len()..])
+            }
+            _ => (name, ""),
+        }
+    };
+    let stem = replace_ignore_case(stem, &fields[2], &fields[3]);
+    let mut renamed = String::with_capacity(fields[0].len() + stem.len() + fields[1].len() + 12);
+    renamed.push_str(&fields[0]);
+    renamed.push_str(&stem);
+    renamed.push_str(&fields[1]);
+    if let Some((start, digits)) = parse_counter_field(&fields[4]) {
+        renamed.push_str(&format!(
+            "{:0width$}",
+            start.saturating_add(index as u64),
+            width = digits.max(1)
+        ));
+    }
+    renamed.push_str(extension);
+    renamed
+}
+
+impl MockTn {
+    /// Mark or unmark the visible rows whose name matches `mask`
+    /// (`*`, `?`, several masks separated by `;`); returns the number of
+    /// marks that changed state. Hidden-by-filter rows are not affected.
+    pub fn mark_by_mask(&mut self, side: Side, mask: &str, mark: bool) -> usize {
+        let ids: Vec<_> = self
+            .rows(side)
+            .into_iter()
+            .filter_map(|row| row.id)
+            .filter(|id| {
+                self.node(*id)
+                    .is_some_and(|node| matches_filter(mask, &node.name))
+            })
+            .collect();
+        let tab = self.panes[side.index()].tab_mut();
+        ids.into_iter()
+            .filter(|id| {
+                if mark {
+                    tab.marks.insert(*id)
+                } else {
+                    tab.marks.remove(id)
+                }
+            })
+            .count()
+    }
+
+    /// Preview of the five-field rename rule against the marked entries
+    /// (or the cursor entry when nothing is marked). Collisions are matched
+    /// case-insensitively: the mock has no case-sensitivity probe, so like
+    /// `tn_fs::massrename::CaseSensitivity::Unknown` this can only be exact
+    /// about identical spellings; the summary line says so.
+    pub fn mass_rename_preview(&self, fields: &[String; 5]) -> RenamePreview {
+        let sources = self.targets();
+        let directory = self.directory(self.active);
+        // Pass 1: rule + validity, before collision accounting.
+        let mut items = Vec::with_capacity(sources.len());
+        for (index, id) in sources.iter().enumerate() {
+            let Some(node) = self.node(*id) else {
+                continue;
+            };
+            let to = rename_target(&node.name, node.is_dir(), fields, index);
+            let status = if to == node.name {
+                RenameStatus::Unchanged
+            } else if valid_name(&to).is_err() {
+                RenameStatus::Invalid
+            } else {
+                RenameStatus::Change
+            };
+            items.push(RenamePreviewItem {
+                id: *id,
+                source: node.name.clone(),
+                to,
+                status,
+            });
+        }
+        // A name only "still exists" for the preview if nothing in the same
+        // batch is moving away from it: TN renames through temporary names,
+        // so exchanging two entries of a directory is a legal batch. An entry
+        // whose own line is invalid or unchanged keeps its name occupied.
+        let moving: std::collections::HashSet<String> = items
+            .iter()
+            .filter(|item| item.status == RenameStatus::Change)
+            .map(|item| item.source.to_lowercase())
+            .collect();
+        let existing: std::collections::HashSet<String> = self
+            .fs
+            .children(directory)
+            .into_iter()
+            .filter_map(|id| self.node(id).map(|node| node.name.to_lowercase()))
+            .filter(|name| !moving.contains(name))
+            .collect();
+        let mut counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+        for item in items
+            .iter()
+            .filter(|item| item.status == RenameStatus::Change)
+        {
+            *counts.entry(item.to.to_lowercase()).or_default() += 1;
+        }
+        for item in &mut items {
+            if item.status != RenameStatus::Change {
+                continue;
+            }
+            let key = item.to.to_lowercase();
+            item.status = if counts.get(&key).copied().unwrap_or_default() > 1 {
+                RenameStatus::Duplicate
+            } else if existing.contains(&key) {
+                RenameStatus::Taken
+            } else {
+                RenameStatus::Change
+            };
+        }
+        let changes = items
+            .iter()
+            .filter(|item| item.status == RenameStatus::Change)
+            .count();
+        let blocked = items
+            .iter()
+            .filter(|item| {
+                matches!(
+                    item.status,
+                    RenameStatus::Invalid | RenameStatus::Duplicate | RenameStatus::Taken
+                )
+            })
+            .count();
+        RenamePreview {
+            items,
+            changes,
+            blocked,
+            counter_invalid: !fields[4].trim().is_empty()
+                && parse_counter_field(&fields[4]).is_none(),
+        }
+    }
+
+    /// Apply the rename rule; blocked when any line is invalid/duplicate/taken,
+    /// so a half-renamed directory is impossible in the mock either.
+    pub fn apply_mass_rename(&mut self, fields: &[String; 5]) -> Result<usize, String> {
+        let preview = self.mass_rename_preview(fields);
+        if preview.items.is_empty() {
+            return Err("Нечего переименовывать".into());
+        }
+        if preview.counter_invalid {
+            return Err("Счётчик: только до 9 цифр; пусто — выключен".into());
+        }
+        if preview.is_blocked() {
+            return Err("Есть занятые или недопустимые имена: так переименовать нельзя".into());
+        }
+        let pairs: Vec<(NodeId, String, String)> = preview
+            .items
+            .iter()
+            .filter(|item| item.status == RenameStatus::Change)
+            .map(|item| {
+                let original = self
+                    .node(item.id)
+                    .map(|node| node.name.clone())
+                    .unwrap_or_default();
+                (item.id, original, item.to.clone())
+            })
+            .collect();
+        let count = pairs.len();
+        let directory = self.directory(self.active);
+        // Rollback parks everything under fresh temporaries and then assigns
+        // original names, so it works no matter how far the forward pass got.
+        let restore = |this: &mut Self, pairs: &[(NodeId, String, String)]| {
+            for (index, (id, _, _)) in pairs.iter().enumerate() {
+                let mut serial = 0usize;
+                let temp = loop {
+                    let candidate = format!(".tn-mass-rename-rollback-{index}-{serial}");
+                    let taken =
+                        this.fs.children(directory).into_iter().any(|other| {
+                            this.node(other).is_some_and(|node| node.name == candidate)
+                        });
+                    if !taken {
+                        break candidate;
+                    }
+                    serial += 1;
+                };
+                // If the park fails, the name is simply left where it is;
+                // the final pass below still restores the original name.
+                let _ = this.fs.rename(*id, &temp);
+            }
+            for (id, original, _) in pairs {
+                let _ = this.fs.rename(*id, original);
+            }
+        };
+        // Phase 1: park every renamed entry under a fresh temporary name.
+        for (id, _, _) in pairs.iter() {
+            let mut serial = 0usize;
+            let temp = loop {
+                let candidate = format!(".tn-mass-rename-{serial}");
+                let taken = self
+                    .fs
+                    .children(directory)
+                    .into_iter()
+                    .any(|other| self.node(other).is_some_and(|node| node.name == candidate));
+                if !taken {
+                    break candidate;
+                }
+                serial += 1;
+            };
+            match self.fs.rename(*id, &temp) {
+                Ok(()) => {}
+                Err(message) => {
+                    restore(self, &pairs);
+                    return Err(message);
+                }
+            }
+        }
+        // Phase 2: give every parked entry its final name.
+        for (id, _, to) in pairs.iter() {
+            if let Err(message) = self.fs.rename(*id, to) {
+                restore(self, &pairs);
+                return Err(format!("{message} (изменения отменены)"));
+            }
+        }
+        self.normalize_panes();
+        self.status = format!("Переименовано: {count}");
+        Ok(count)
+    }
+
+    /// Attribute bits of one node.
+    pub fn attribute_of(&self, id: NodeId) -> u8 {
+        self.node(id).map_or(0, |node| node.attributes)
+    }
+
+    /// Set or clear one attribute bit on the given nodes.
+    pub fn set_attribute(&mut self, ids: &[NodeId], bit: u8, on: bool) -> usize {
+        let mut changed = 0;
+        for id in ids {
+            let Some(node) = self.fs.nodes.get_mut(id) else {
+                continue;
+            };
+            if on {
+                if node.attributes & bit == 0 {
+                    node.attributes |= bit;
+                    changed += 1;
+                }
+            } else if node.attributes & bit != 0 {
+                node.attributes &= !bit;
+                changed += 1;
+            }
+        }
+        if changed > 0 {
+            self.fs.clock += 1;
+        }
+        changed
+    }
+
+    /// Split one virtual file into `<name>.001 …` parts. Part sizes are
+    /// advertised as `virtual_size`; no real bytes are produced or deleted.
+    /// When `delete_source`, the source node disappears — as in TN, only
+    /// after every part has been created without an error.
+    pub fn split_file(
+        &mut self,
+        id: NodeId,
+        part_bytes: u64,
+        delete_source: bool,
+    ) -> Result<Vec<String>, String> {
+        let node = self
+            .node(id)
+            .ok_or_else(|| "Файл больше не существует".to_string())?;
+        if node.is_dir() {
+            return Err("Это каталог".into());
+        }
+        if part_bytes == 0 {
+            return Err("Размер части должен быть больше нуля".into());
+        }
+        let size = self.fs.size(id);
+        if size == 0 {
+            return Err("Файл пуст — разбивать нечего".into());
+        }
+        let parts = size.div_ceil(part_bytes);
+        if parts < 2 {
+            return Err("Файл помещается в одну часть".into());
+        }
+        if parts > 10_000 {
+            // TN caps the part count at 10 000; the mock must not try to
+            // materialise more nodes either.
+            return Err("Слишком много частей (предел 10 000)".into());
+        }
+        let parent = node
+            .parent
+            .ok_or_else(|| "У этого файла нет каталога".to_string())?;
+        let source_attributes = node.attributes;
+        let base = node.name.clone();
+        let mut remaining = size;
+        let mut names = Vec::with_capacity(parts as usize);
+        for index in 1..=parts {
+            let part_size = remaining.min(part_bytes);
+            remaining -= part_size;
+            let name = format!("{base}.{index:03}");
+            if self.fs.child_named(parent, &name).is_some() {
+                // Create-new semantics like in TN: a part that already
+                // exists blocks the whole operation before anything is made.
+                return Err(format!("«{name}» уже есть в каталоге"));
+            }
+            names.push((name, part_size));
+        }
+        let mut created = Vec::with_capacity(names.len());
+        for (name, part_size) in names {
+            let part = self
+                .fs
+                .insert(Some(parent), &name, NodeKind::File(String::new()));
+            if let Some(part_node) = self.fs.nodes.get_mut(&part) {
+                part_node.virtual_size = Some(part_size);
+                part_node.attributes = source_attributes;
+            }
+            created.push(name);
+        }
+        if delete_source {
+            self.fs.remove_tree(id);
+        }
+        self.normalize_panes();
+        self.status = format!("Создано частей: {}", created.len());
+        Ok(created)
     }
 }

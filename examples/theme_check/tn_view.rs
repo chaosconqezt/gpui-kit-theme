@@ -23,8 +23,9 @@ use gpui_kit_theme::{
 };
 
 use super::mock::{
-    Comparison, ComparisonKind, MockTn, NodeId, Opened, Operation, Resolution, Side, Sort, Tick,
-    TransferPolicy,
+    ATTR_ARCHIVE, ATTR_HIDDEN, ATTR_READONLY, ATTR_SYSTEM, Comparison, ComparisonKind, MockTn,
+    NodeId, Opened, Operation, RenameStatus, Resolution, Side, Sort, Tick, TransferPolicy,
+    parse_size,
 };
 use super::{Checker, Page, look, separator};
 
@@ -38,6 +39,10 @@ const HELP_ROWS: &[&str] = &[
     "Ctrl+T / Ctrl+W — новая / закрыть вкладку · Ctrl+Tab — следующая",
     "Insert / Space — отметка · Ctrl+A — отметить видимое · Ctrl+Shift+A — снять все",
     "F2 — имя · F3 — просмотр · F4 — правка · Shift+F4 — новый файл",
+    "F9 — разбить файл (биндинг макета; в TN разбить — только из меню)",
+    "Ctrl+M — массовое переименование · Ctrl+Shift+M — выделить группу · Alt+M — снять группу",
+    "Alt+F1 / Alt+F2 — выбор диска слева / справа",
+    "(в TN работа с маской: Num + и Num −; здесь клавиша M)",
     "F5 — копировать · F6 — переместить · F7 — каталог · F8 — удалить",
     "Ctrl+S — фильтр · Alt+F7 — поиск · Alt+Enter — свойства",
     "Shift+F2 — сравнить текущие каталоги",
@@ -67,7 +72,51 @@ pub(super) enum Dialog {
     Compare,
     Help,
     Properties(NodeId),
+    MassRename,
+    Mask(MaskAction),
+    Split,
+    Pick {
+        side: Side,
+        title: String,
+        items: Vec<String>,
+    },
+    Report {
+        title: String,
+        body: String,
+        context: Option<String>,
+    },
 }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum MaskAction {
+    Mark,
+    Unmark,
+}
+
+/// Attribute column state of the «Свойства» dialog; `Mixed` means «разные значения».
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AttrEdit {
+    Off,
+    On,
+    Mixed,
+}
+
+/// Pending checkbox edits of the «Свойства» dialog (TN keeps the same model:
+/// touched rows with `Mixed` left untouched are skipped on apply).
+struct PropsPending {
+    state: [AttrEdit; 4],
+    touched: [bool; 4],
+}
+
+const ATTR_CHECKBOX_IDS: [&str; 4] = [
+    "tn-prop-attr-0",
+    "tn-prop-attr-1",
+    "tn-prop-attr-2",
+    "tn-prop-attr-3",
+];
+const ATTR_BITS: [u8; 4] = [ATTR_READONLY, ATTR_HIDDEN, ATTR_SYSTEM, ATTR_ARCHIVE];
+const ATTR_LABELS: [&str; 4] = ["только чтение", "скрытый", "системный", "архивный"];
+const ATTR_LETTERS: [char; 4] = ['r', 'h', 's', 'a'];
 
 pub(super) struct SimState {
     pub(super) model: MockTn,
@@ -78,6 +127,12 @@ pub(super) struct SimState {
     result_focus: FocusHandle,
     input: Entity<InputState>,
     content_input: Entity<InputState>,
+    rename_inputs: [Entity<InputState>; 5],
+    props_targets: Vec<NodeId>,
+    props_pending: Option<PropsPending>,
+    split_delete_source: bool,
+    verify_index: usize,
+    compare_by_content: bool,
     search_recursive: bool,
     scroll: [ScrollHandle; 2],
     pub(super) result_scroll: ScrollHandle,
@@ -96,12 +151,15 @@ pub(super) struct SimState {
     _keys: Subscription,
     _input_changes: Subscription,
     _content_changes: Subscription,
+    _rename_changes: Vec<Subscription>,
 }
 
 impl SimState {
     pub(super) fn new(window: &mut Window, cx: &mut Context<Checker>) -> Self {
         let input = cx.new(|cx| InputState::new(window, cx));
         let content_input = cx.new(|cx| InputState::new(window, cx));
+        let rename_inputs: [Entity<InputState>; 5] =
+            std::array::from_fn(|_| cx.new(|cx| InputState::new(window, cx)));
         let input_changes =
             cx.subscribe(&input, |this: &mut Checker, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
@@ -138,6 +196,23 @@ impl SimState {
                 }
             },
         );
+
+        let rename_changes: Vec<Subscription> = rename_inputs
+            .iter()
+            .map(|input| {
+                cx.subscribe(input, |this: &mut Checker, _, event: &InputEvent, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        this.sim.error = None;
+                    }
+                    if matches!(
+                        event,
+                        InputEvent::Change | InputEvent::Focus | InputEvent::Blur
+                    ) {
+                        cx.notify();
+                    }
+                })
+            })
+            .collect();
         let focus = cx.focus_handle();
         focus.focus(window, cx);
 
@@ -168,6 +243,12 @@ impl SimState {
             result_focus: cx.focus_handle(),
             input,
             content_input,
+            rename_inputs,
+            props_targets: Vec::new(),
+            props_pending: None,
+            split_delete_source: false,
+            verify_index: 0,
+            compare_by_content: false,
             search_recursive: true,
             scroll: [ScrollHandle::new(), ScrollHandle::new()],
             result_scroll: ScrollHandle::new(),
@@ -186,6 +267,7 @@ impl SimState {
             _keys: keys,
             _input_changes: input_changes,
             _content_changes: content_changes,
+            _rename_changes: rename_changes,
         }
     }
 
@@ -210,6 +292,10 @@ impl Checker {
             Some(Dialog::Transfer(_) | Dialog::Name(_) | Dialog::Filter | Dialog::Search) => {
                 self.sim.input.read(cx).focus_handle(cx)
             }
+            Some(Dialog::MassRename) => self.sim.rename_inputs[0].read(cx).focus_handle(cx),
+            Some(Dialog::Mask(_) | Dialog::Split) => self.sim.input.read(cx).focus_handle(cx),
+            Some(Dialog::Pick { .. }) => self.sim.result_focus.clone(),
+            Some(Dialog::Report { .. }) => self.sim.button_focus[0].clone(),
             Some(Dialog::Delete | Dialog::Conflict | Dialog::TransferCompare) => {
                 self.sim.button_focus[1].clone()
             }
@@ -247,6 +333,10 @@ impl Checker {
                 order.push(self.sim.input.read(cx).focus_handle(cx));
                 if matches!(dialog, Dialog::Transfer(_)) {
                     order.push(button(3));
+                    order.push(button(4));
+                    if matches!(dialog, Dialog::Transfer(Operation::Copy)) {
+                        order.push(button(5));
+                    }
                 }
                 if has_input || matches!(dialog, Dialog::Filter) {
                     order.push(button(0));
@@ -256,6 +346,33 @@ impl Checker {
                 }
                 order.push(button(1));
             }
+            Dialog::MassRename => {
+                order.extend(
+                    self.sim
+                        .rename_inputs
+                        .iter()
+                        .map(|input| input.read(cx).focus_handle(cx)),
+                );
+                order.push(button(0));
+                order.push(button(1));
+            }
+            Dialog::Mask(_) => {
+                order.push(self.sim.input.read(cx).focus_handle(cx));
+                order.push(button(0));
+                order.push(button(1));
+            }
+            Dialog::Split => {
+                order.push(self.sim.input.read(cx).focus_handle(cx));
+                order.push(button(3));
+                order.push(button(0));
+                order.push(button(1));
+            }
+            Dialog::Pick { .. } => {
+                order.push(self.sim.result_focus.clone());
+                order.push(button(0));
+                order.push(button(1));
+            }
+            Dialog::Report { .. } => order.push(button(0)),
             Dialog::TransferCompare => {
                 order.extend([button(0), button(1)]);
             }
@@ -331,6 +448,7 @@ impl Checker {
                     Dialog::Compare => self.sim.model.compare().len(),
                     Dialog::TransferCompare => self.sim.transfer_results.len(),
                     Dialog::Help => HELP_ROWS.len(),
+                    Dialog::Pick { items, .. } => items.len(),
                     _ => 0,
                 };
                 if self.sim_move_result_cursor(&key, scroll_count, cx) {
@@ -348,20 +466,37 @@ impl Checker {
                 let count = self.sim.results.len();
                 return self.sim_move_result_cursor(&key, count, cx);
             }
-            // Enter submits the input only. Focused buttons receive their own activation.
-            if key == "enter"
+            if matches!(dialog, Dialog::Pick { .. })
+                && self.sim.result_focus.is_focused(window)
                 && plain
-                && (self.sim.input.read(cx).focus_handle(cx).is_focused(window)
-                    || (matches!(dialog, Dialog::Search)
-                        && self
-                            .sim
-                            .content_input
-                            .read(cx)
-                            .focus_handle(cx)
-                            .is_focused(window)))
             {
-                if !matches!(dialog, Dialog::Filter | Dialog::Search)
+                if key == "enter" {
+                    self.sim_accept_pick(window, cx);
+                    return true;
+                }
+                // Arrows, Home, End and paging are consumed by the shared
+                // scroll_count branch above; nothing else belongs here.
+                return false;
+            }
+            // Enter submits the input only. Focused buttons receive their own activation.
+            let enter_in_rename = matches!(dialog, Dialog::MassRename)
+                && self
+                    .sim
+                    .rename_inputs
+                    .iter()
+                    .any(|input| input.read(cx).focus_handle(cx).is_focused(window));
+            let enter_in_input = self.sim.input.read(cx).focus_handle(cx).is_focused(window)
+                || (matches!(dialog, Dialog::Search)
+                    && self
+                        .sim
+                        .content_input
+                        .read(cx)
+                        .focus_handle(cx)
+                        .is_focused(window));
+            if key == "enter" && plain && (enter_in_input || enter_in_rename) {
+                if !matches!(dialog, Dialog::Filter | Dialog::Search | Dialog::MassRename)
                     && self.sim.input.read(cx).value().trim().is_empty()
+                    && enter_in_input
                 {
                     return true;
                 }
@@ -370,6 +505,9 @@ impl Checker {
                     Dialog::Name(action) => self.sim_accept_name(action, window, cx),
                     Dialog::Filter => self.sim_accept_filter(window, cx),
                     Dialog::Search => self.sim_search(window, cx),
+                    Dialog::Mask(action) => self.sim_accept_mask(action, window, cx),
+                    Dialog::Split => self.sim_accept_split(window, cx),
+                    Dialog::MassRename => self.sim_accept_mass_rename(window, cx),
                     _ => return false,
                 }
                 return true;
@@ -386,6 +524,8 @@ impl Checker {
                 ("a", false) => self.sim.model.mark_all(true),
                 ("a", true) => self.sim.model.mark_all(false),
                 ("s", false) => self.sim_open_filter(window, cx),
+                ("m", false) => self.sim_open_mass_rename(window, cx),
+                ("m", true) => self.sim_open_mask(MaskAction::Mark, window, cx),
                 ("t", false) => self.sim.model.new_tab(),
                 ("w", false) => self.sim.model.close_tab(),
                 ("1", false) => self.sim_open_drive("C:\\", window, cx),
@@ -416,6 +556,9 @@ impl Checker {
         } else if modifiers.alt && !modifiers.control && !modifiers.shift {
             match key.as_str() {
                 "f7" => self.sim_open_search(window, cx),
+                "m" => self.sim_open_mask(MaskAction::Unmark, window, cx),
+                "f1" => self.sim_open_drive_pick(Side::Left, window, cx),
+                "f2" => self.sim_open_drive_pick(Side::Right, window, cx),
                 "enter" => self.sim_open_properties(window, cx),
                 "left" | "arrowleft" => self.sim.model.history(false),
                 "right" | "arrowright" => self.sim.model.history(true),
@@ -451,6 +594,7 @@ impl Checker {
                 "f6" => self.sim_open_transfer(Operation::Move, window, cx),
                 "f7" => self.sim_open_name(NameAction::Directory, window, cx),
                 "f8" => self.sim_open_delete(window, cx),
+                "f9" => self.sim_open_split(window, cx),
                 "escape" => {
                     if self.sim.model.panes[self.sim.model.active.index()]
                         .tab()
@@ -512,7 +656,10 @@ impl Checker {
         self.sim.running = false;
         self.sim.epoch += 1;
         self.sim.error = None;
-        if matches!(&dialog, Dialog::Compare | Dialog::Help) {
+        if matches!(
+            &dialog,
+            Dialog::Compare | Dialog::Help | Dialog::Pick { .. }
+        ) {
             self.sim.result_cursor = 0;
             self.sim.result_scroll.scroll_to_item(0);
         }
@@ -643,7 +790,27 @@ impl Checker {
         self.sim.error = None;
         self.sim.result_scroll.scroll_to_item(0);
         if self.sim.results.is_empty() {
-            self.sim.input.read(cx).focus_handle(cx).focus(window, cx);
+            let mask = self.sim.input.read(cx).value().to_string();
+            let content = self.sim.content_input.read(cx).value().to_string();
+            let root = self.sim.model.directory_path(self.sim.model.active);
+            let report = Dialog::Report {
+                title: "Поиск файлов".into(),
+                body: format!(
+                    "По маске «{mask}»{}ничего не найдено.\n\nПроверьте маску и текст в содержимом; с подкаталогами поиск: {}.",
+                    if content.trim().is_empty() {
+                        String::new()
+                    } else {
+                        format!(" и тексту «{content}» ")
+                    },
+                    if self.sim.search_recursive {
+                        "включён"
+                    } else {
+                        "выключен"
+                    },
+                ),
+                context: Some(format!("Где искать: {root}")),
+            };
+            self.sim_show(report, window, cx);
         } else {
             self.sim.result_focus.focus(window, cx);
         }
@@ -662,12 +829,79 @@ impl Checker {
 
     fn sim_open_properties(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(id) = self.sim.model.selected() {
+            // Атрибуты изменяются у отмеченных, или у курсора, когда не отмечено ничего.
+            self.sim.props_targets = self.sim.model.targets();
+            if self.sim.props_targets.is_empty() {
+                self.sim.props_targets.push(id);
+            }
+            self.sim.props_pending = None;
             self.sim_show(Dialog::Properties(id), window, cx);
         } else {
             self.sim.model.status = "Выберите файл или каталог".into();
             self.sim.focus.focus(window, cx);
             cx.notify();
         }
+    }
+
+    fn properties_state(&self, targets: &[NodeId]) -> [AttrEdit; 4] {
+        let bits: Vec<u8> = targets
+            .iter()
+            .map(|&id| self.sim.model.attribute_of(id))
+            .collect();
+        let mut state = [AttrEdit::Off; 4];
+        for index in 0..4 {
+            let bit = ATTR_BITS[index];
+            let all = !bits.is_empty() && bits.iter().all(|mask| mask & bit != 0);
+            let none = bits.iter().all(|mask| mask & bit == 0);
+            state[index] = if all {
+                AttrEdit::On
+            } else if none {
+                AttrEdit::Off
+            } else {
+                AttrEdit::Mixed
+            };
+        }
+        state
+    }
+
+    fn sim_toggle_attr(&mut self, index: usize, checked: bool, cx: &mut Context<Self>) {
+        let targets = self.sim.props_targets.clone();
+        let (state, touched) = self.sim.props_pending.take().map_or_else(
+            || (self.properties_state(&targets), [false; 4]),
+            |pending| (pending.state, pending.touched),
+        );
+        let mut state = state;
+        let mut touched = touched;
+        state[index] = if checked { AttrEdit::On } else { AttrEdit::Off };
+        touched[index] = true;
+        self.sim.props_pending = Some(PropsPending { state, touched });
+        cx.notify();
+    }
+
+    fn sim_apply_properties(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(pending) = self.sim.props_pending.take() else {
+            return;
+        };
+        let targets = self.sim.props_targets.clone();
+        let mut applied = 0usize;
+        for index in 0..4 {
+            if !pending.touched[index] {
+                continue;
+            }
+            let bit = ATTR_BITS[index];
+            let on = pending.state[index] == AttrEdit::On;
+            if self.sim.model.set_attribute(&targets, bit, on) > 0 {
+                applied += 1;
+            }
+        }
+        self.sim.model.status = format!(
+            "Атрибуты применены к {} объект(ам): изменено {} из 4",
+            targets.len(),
+            applied
+        );
+        self.sim.props_pending = None;
+        self.sim_focus_initial(window, cx);
+        cx.notify();
     }
 
     fn sim_open_current_text(
@@ -957,16 +1191,21 @@ impl Checker {
                             .child(format!("Фильтр: {filter} · показано {shown} из {total}")),
                     )
                     .child(
-                        controls::text_button(format!("tn-filter-clear-{}", side.index()), "×")
-                            .ghost()
-                            .accessibility_label("Снять фильтр панели")
-                            .on_click(cx.listener(move |this, _, window, cx| {
+                        controls::icon_button(
+                            format!("tn-filter-clear-{}", side.index()),
+                            IconName::Close,
+                        )
+                        .ghost()
+                        .accessibility_label("Снять фильтр панели")
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
                                 this.sim.model.active = side;
                                 this.sim.model.set_filter(String::new());
                                 this.sim.focus.focus(window, cx);
                                 this.sim_scroll_cursor();
                                 cx.notify();
-                            })),
+                            },
+                        )),
                     )
             }))
             .child(scroll)
@@ -986,19 +1225,34 @@ impl Checker {
         for index in 0..pane.tabs.len() {
             let selected = index == pane.selected;
             let label = self.sim.model.tab_label(side, index);
+            let button = controls::text_button(
+                (
+                    if side == Side::Left {
+                        "tn-tab-left"
+                    } else {
+                        "tn-tab-right"
+                    },
+                    index,
+                ),
+                label,
+            )
+            .flex_none()
+            .ghost()
+            .text_color(if selected {
+                palette.text
+            } else {
+                palette.text_muted
+            })
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.sim.model.select_tab(side, index);
+                this.sim.focus.focus(window, cx);
+                this.sim_scroll_cursor();
+                cx.notify();
+            }));
             bar = bar.child(
                 div()
-                    .id((
-                        if side == Side::Left {
-                            "tn-tab-left"
-                        } else {
-                            "tn-tab-right"
-                        },
-                        index,
-                    ))
                     .flex_none()
                     .h_full()
-                    .px_2()
                     .flex()
                     .items_center()
                     .border_r_1()
@@ -1013,26 +1267,12 @@ impl Checker {
                     } else {
                         palette.chrome
                     })
-                    .text_color(if selected {
-                        palette.text
-                    } else {
-                        palette.text_muted
-                    })
-                    .child(label)
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _, window, cx| {
-                            this.sim.model.select_tab(side, index);
-                            this.sim.focus.focus(window, cx);
-                            this.sim_scroll_cursor();
-                            cx.notify();
-                            cx.stop_propagation();
-                        }),
-                    ),
+                    .child(button),
             );
         }
         bar.child(
             controls::text_button(format!("tn-new-tab-{}", side.index()), "+")
+                .flex_none()
                 .ghost()
                 .accessibility_label("Новая вкладка панели")
                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -1339,19 +1579,21 @@ impl Checker {
             "F6 Переместить",
             "F7 Каталог",
             "F8 Удалить",
+            "F9 Разбить",
         ];
+        let count = labels.len();
         let mut bar = h_flex()
             .w_full()
-            .flex_wrap()
+            .items_center()
             .py_0p5()
             .bg(palette.chrome)
             .border_t_1()
             .border_color(palette.border);
         for (index, label) in labels.into_iter().enumerate() {
-            let mut button = controls::text_button(format!("tn-f{}", index + 3), label)
-                .ghost()
-                .w_full()
-                .justify_center()
+            let mut button = controls::bar_flex_button(format!("tn-f{}", index + 3), label)
+                .when(index + 1 < count, |this| {
+                    this.border_r_1().border_color(palette.border)
+                })
                 .text_color(palette.text);
             button =
                 match index {
@@ -1370,18 +1612,14 @@ impl Checker {
                     4 => button.on_click(cx.listener(|this, _, window, cx| {
                         this.sim_open_name(NameAction::Directory, window, cx)
                     })),
-                    _ => button.on_click(
+                    5 => button.on_click(
                         cx.listener(|this, _, window, cx| this.sim_open_delete(window, cx)),
                     ),
+                    _ => button.on_click(
+                        cx.listener(|this, _, window, cx| this.sim_open_split(window, cx)),
+                    ),
                 };
-            bar = bar.child(
-                div()
-                    .flex_1()
-                    .min_w(rems(9.5))
-                    .border_r_1()
-                    .border_color(palette.border)
-                    .child(button),
-            );
+            bar = bar.child(button);
         }
         bar
     }
@@ -1484,8 +1722,8 @@ impl Checker {
                     )
                     .child(
                         controls::text_button("tn-copy-stop", "Остановить")
-                            .outline()
                             .danger()
+                            .outline()
                             .disabled(job.is_none())
                             .on_click(cx.listener(|this, _, window, cx| {
                                 if let Some(id) = this.sim.model.queue.front().map(|job| job.id) {
@@ -1687,11 +1925,16 @@ impl Checker {
             Some(Dialog::Compare) => self.sim_compare_dialog(palette, cx),
             Some(Dialog::Help) => self.sim_help_dialog(palette, cx),
             Some(Dialog::Properties(id)) => self.sim_properties_dialog(id, palette, cx),
+            Some(Dialog::MassRename) => self.sim_mass_rename_dialog(palette, window, cx),
+            Some(Dialog::Mask(action)) => self.sim_mask_dialog(action, palette, window, cx),
+            Some(Dialog::Split) => self.sim_split_dialog(palette, window, cx),
+            Some(Dialog::Pick { .. }) => self.sim_pick_dialog(palette, cx),
+            Some(Dialog::Report { .. }) => self.sim_report_dialog(palette, cx),
             None if self.sim.progress_visible => self.sim_progress_dialog(palette, cx)?,
             None => return None,
         };
         Some(
-            dialog::modal_layer(cx.theme().overlay, window.viewport_size(), card)
+            dialog::shell_layer("sim-modal-layer", cx.theme().overlay, true, false, card)
                 .into_any_element(),
         )
     }
@@ -1758,6 +2001,31 @@ impl Checker {
             })
             .child(capture)
             .child(content)
+    }
+
+    /// Input with a visible label column, like TN's dialog rows.
+    fn sim_labeled_input(
+        input: &Entity<InputState>,
+        id: &'static str,
+        label: &'static str,
+        palette: &Palette,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::Div {
+        h_flex()
+            .w_full()
+            .items_center()
+            .gap_2()
+            .child(
+                div()
+                    .w_24()
+                    .flex_none()
+                    .text_color(palette.text_muted)
+                    .child(label),
+            )
+            .child(div().flex_1().min_w_0().child(Self::sim_input(
+                input, id, label, palette, window, false, cx,
+            )))
     }
 
     fn sim_input(
@@ -1858,6 +2126,17 @@ impl Checker {
         };
         let prompt = self.target_prompt(title, false);
         let policy = self.sim.transfer_policy.title();
+        let verify = match self.sim.verify_index {
+            1 => "Размер",
+            2 => "Размер и CRC-32",
+            3 => "Размер и SHA-256",
+            _ => "Не проверять",
+        };
+        let compare_mode = if self.sim.compare_by_content {
+            "По содержимому"
+        } else {
+            "Размер и дата"
+        };
         self.sim_card(title, DIALOG_WIDTH, palette, true, cx)
             .child(
                 self.sim_body(
@@ -1909,14 +2188,74 @@ impl Checker {
                                 ),
                         )
                         .child(
-                            div()
-                                .text_color(palette.text_muted)
-                                .child("Проверка копии: недоступна в макете"),
+                            h_flex()
+                                .w_full()
+                                .items_center()
+                                .gap_2()
+                                .px_2()
+                                .border_1()
+                                .border_color(palette.border)
+                                .rounded(px(RADIUS_CONTROL))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_color(palette.text_muted)
+                                        .child("Проверка копии:"),
+                                )
+                                .child(
+                                    controls::text_button(
+                                        "tn-transfer-verify",
+                                        format!("{verify} ▾"),
+                                    )
+                                    .track_focus(&self.sim.button_focus[4])
+                                    .ghost()
+                                    .accessibility_label(format!("Проверка копии: {verify}"))
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
+                                            this.sim.verify_index = (this.sim.verify_index + 1) % 4;
+                                            cx.notify();
+                                        },
+                                    )),
+                                ),
                         )
+                        .children((kind == Operation::Copy).then(|| {
+                            h_flex()
+                                .w_full()
+                                .items_center()
+                                .gap_2()
+                                .px_2()
+                                .border_1()
+                                .border_color(palette.border)
+                                .rounded(px(RADIUS_CONTROL))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_color(palette.text_muted)
+                                        .child("Сравнение:"),
+                                )
+                                .child(
+                                    controls::text_button(
+                                        "tn-transfer-compare-mode",
+                                        format!("{compare_mode} ▾"),
+                                    )
+                                    .track_focus(&self.sim.button_focus[5])
+                                    .ghost()
+                                    .accessibility_label(format!("Сравнение: {compare_mode}"))
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
+                                            this.sim.compare_by_content =
+                                                !this.sim.compare_by_content;
+                                            cx.notify();
+                                        },
+                                    )),
+                                )
+                        }))
                         .child(
                             div()
                                 .text_color(palette.text_muted)
-                                .child("Реальные файлы не используются."),
+                                .child("Проверка и режим сравнения в макете не выполняются."),
                         ),
                 ),
             )
@@ -1976,8 +2315,8 @@ impl Checker {
                     .gap_2()
                     .items_center()
                     .when(selected, |row| {
-                        row.bg(roles::row_background(state, palette))
-                            .text_color(roles::row_foreground(state, palette))
+                        row.bg(list::row_background(state, palette))
+                            .text_color(list::row_foreground(state, palette))
                     })
                     .child(
                         div()
@@ -2285,7 +2624,7 @@ impl Checker {
                 .flex()
                 .items_center()
                 .truncate()
-                .text_color(roles::row_foreground(state, palette))
+                .text_color(list::row_foreground(state, palette))
                 .child(path)
                 .on_mouse_down(
                     MouseButton::Left,
@@ -2294,9 +2633,9 @@ impl Checker {
                     }),
                 );
             if selected {
-                row = row.bg(roles::row_background(state, palette));
+                row = row.bg(list::row_background(state, palette));
             } else {
-                let hover = roles::row_background(look(false, false, true, true), palette);
+                let hover = list::row_background(look(false, false, true, true), palette);
                 row = row.hover(move |style| style.bg(hover));
             }
             results = results.child(row);
@@ -2423,8 +2762,8 @@ impl Checker {
                     .px_2()
                     .items_center()
                     .when(selected, |row| {
-                        row.bg(roles::row_background(state, palette))
-                            .text_color(roles::row_foreground(state, palette))
+                        row.bg(list::row_background(state, palette))
+                            .text_color(list::row_foreground(state, palette))
                     })
                     .child(
                         div()
@@ -2438,7 +2777,7 @@ impl Checker {
                             .w_32()
                             .flex_none()
                             .text_color(if selected {
-                                roles::row_foreground(state, palette)
+                                list::row_foreground(state, palette)
                             } else {
                                 color
                             })
@@ -2507,6 +2846,18 @@ impl Checker {
         } else {
             "Нет"
         };
+        let targets = self.sim.props_targets.clone();
+        let (state, touched) = self.sim.props_pending.as_ref().map_or_else(
+            || (self.properties_state(&targets), [false; 4]),
+            |pending| (pending.state, pending.touched),
+        );
+        let divider = || {
+            div()
+                .mt_2()
+                .pt_2()
+                .border_t_1()
+                .border_color(palette.border)
+        };
         let mut body = v_flex().gap_1().child(
             div()
                 .font_weight(FontWeight::SEMIBOLD)
@@ -2531,7 +2882,43 @@ impl Checker {
                     .child(div().flex_1().min_w_0().truncate().child(value)),
             );
         }
-        body = body.child(div().font_weight(FontWeight::SEMIBOLD).child("Панель"));
+        body = body.child(divider().child(div().text_color(palette.text_muted).child("Атрибуты")));
+        for index in 0..4 {
+            let value = state[index];
+            // The family Checkbox has no indeterminate mode, so a mixed row
+            // renders unchecked with TN's «разное» note next to the label.
+            let mixed = value == AttrEdit::Mixed;
+            let label = if mixed {
+                format!("{} ({}) — разное", ATTR_LABELS[index], ATTR_LETTERS[index])
+            } else {
+                format!("{} ({})", ATTR_LABELS[index], ATTR_LETTERS[index])
+            };
+            let checkbox = gpui_kit::component::checkbox::Checkbox::new(ATTR_CHECKBOX_IDS[index])
+                .label(label)
+                .checked(value == AttrEdit::On)
+                .on_change(cx.listener(move |this, checked, _, cx| {
+                    this.sim_toggle_attr(index, *checked, cx);
+                }));
+            body = body.child(
+                h_flex()
+                    .w_full()
+                    .gap_2()
+                    .items_center()
+                    .child(checkbox)
+                    .child(div().flex_1().min_w_0())
+                    .children(
+                        touched[index]
+                            .then(|| div().flex_none().text_color(palette.accent).child("изм.")),
+                    ),
+            );
+        }
+        if targets.len() > 1 {
+            body = body.child(div().text_color(palette.text_muted).child(format!(
+                "Атрибуты применяются к {} отмеченным объектам",
+                targets.len()
+            )));
+        }
+        body = body.child(divider().child(div().text_color(palette.text_muted).child("Панель")));
         for (label, value) in [
             ("Путь", self.sim.model.path(id)),
             ("Отмечен", marked.to_string()),
@@ -2550,13 +2937,18 @@ impl Checker {
                     .child(div().flex_1().min_w_0().truncate().child(value)),
             );
         }
+        let apply_disabled = !touched.iter().any(|flag| *flag);
         self.sim_card(format!("Свойства: {name}"), DIALOG_WIDTH, palette, true, cx)
             .child(self.sim_body(body))
             .child(
                 dialog::footer(palette)
                     .child(
                         self.sim_button("tn-properties-apply", "Применить", 0)
-                            .disabled(true),
+                            .primary()
+                            .disabled(apply_disabled)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.sim_apply_properties(window, cx);
+                            })),
                     )
                     .child(
                         self.sim_button("tn-properties-close", "Отмена", 1)
@@ -2564,6 +2956,590 @@ impl Checker {
                                 this.sim_request_close(window, cx);
                             })),
                     ),
+            )
+    }
+
+    fn sim_mass_rename_dialog(
+        &self,
+        palette: &Palette,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::Div {
+        let targets = self.sim.model.targets();
+        let count = targets.len();
+        let fields = self.rename_fields(cx);
+        let preview = self.sim.model.mass_rename_preview(&fields);
+        let mut body = v_flex().gap_1().child(
+            div()
+                .text_color(palette.text_muted)
+                .child(format!("Выбрано: {count}")),
+        );
+        for (index, (id, label)) in [
+            ("tn-rename-prefix", "Префикс"),
+            ("tn-rename-suffix", "Суффикс"),
+            ("tn-rename-find", "Найти"),
+            ("tn-rename-replace", "Заменить"),
+            ("tn-rename-counter", "Счётчик"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            body = body.child(Self::sim_labeled_input(
+                &self.sim.rename_inputs[index],
+                id,
+                label,
+                palette,
+                window,
+                cx,
+            ));
+        }
+        let mut list = v_flex()
+            .id("tn-rename-preview")
+            .max_h(px(180.))
+            .overflow_y_scroll()
+            .p_2()
+            .gap_0p5()
+            .rounded(px(RADIUS_CONTROL))
+            .bg(palette.content)
+            .border_1()
+            .border_color(palette.border);
+        if preview.items.is_empty() {
+            list = list.child(
+                div()
+                    .text_color(palette.text_muted)
+                    .child("Отметьте файлы или встаньте на файл."),
+            );
+        }
+        for item in preview.items.iter().take(8) {
+            let color = match item.status {
+                RenameStatus::Unchanged => palette.text_muted,
+                RenameStatus::Change => palette.text,
+                _ => palette.danger,
+            };
+            list = list.child(
+                h_flex()
+                    .w_full()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_color(color)
+                            .child(item.status.mark().to_string()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(color)
+                            .child(format!("{} → {}", item.source, item.to)),
+                    ),
+            );
+        }
+        if preview.items.len() > 8 {
+            list = list.child(
+                div()
+                    .text_color(palette.text_muted)
+                    .child(format!("… ещё {}", preview.items.len() - 8)),
+            );
+        }
+        list = list.child(div().text_color(palette.text_muted).child(format!(
+            "изменится: {} · занято или недопустимо: {}",
+            preview.changes, preview.blocked
+        )));
+        if preview.counter_invalid {
+            list = list.child(
+                div()
+                    .text_color(palette.danger)
+                    .child("Счётчик: только до 9 цифр (пусто — выключен)."),
+            );
+        } else if preview.is_blocked() {
+            list = list.child(
+                div()
+                    .text_color(palette.danger)
+                    .child("Есть занятые имена: так переименовать нельзя."),
+            );
+        }
+        body = body.child(list).children(self.sim_error(palette));
+        let blocked = preview.is_blocked() || preview.items.is_empty();
+        self.sim_card(
+            "Массовое переименование",
+            DIALOG_WIDE_WIDTH,
+            palette,
+            true,
+            cx,
+        )
+        .child(self.sim_body(body))
+        .child(
+            dialog::footer(palette)
+                .child(
+                    self.sim_button("tn-rename-apply", "Ок", 0)
+                        .primary()
+                        .disabled(blocked)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.sim_accept_mass_rename(window, cx);
+                        })),
+                )
+                .child(
+                    self.sim_button("tn-rename-cancel", "Отмена", 1)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.sim_request_close(window, cx);
+                        })),
+                ),
+        )
+    }
+
+    fn rename_fields(&self, cx: &mut Context<Self>) -> [String; 5] {
+        std::array::from_fn(|index| self.sim.rename_inputs[index].read(cx).value().to_string())
+    }
+
+    fn sim_open_mass_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sim.model.targets().is_empty() {
+            self.sim.model.status = "Выберите файл или каталог".into();
+            self.sim.focus.focus(window, cx);
+            cx.notify();
+            return;
+        }
+        for input in &self.sim.rename_inputs {
+            input.update(cx, |input, cx| {
+                input.set_value(String::new(), window, cx);
+            });
+        }
+        self.sim_show(Dialog::MassRename, window, cx);
+    }
+
+    fn sim_accept_mass_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let fields = self.rename_fields(cx);
+        match self.sim.model.apply_mass_rename(&fields) {
+            Ok(0) => {
+                self.sim.error = Some("Правило не изменяет ни одного имени".into());
+                cx.notify();
+            }
+            Ok(_) => {
+                self.sim_close(window, cx);
+            }
+            Err(message) => {
+                self.sim.error = Some(message);
+                cx.notify();
+            }
+        }
+    }
+
+    fn sim_open_mask(&mut self, action: MaskAction, window: &mut Window, cx: &mut Context<Self>) {
+        self.sim_show(Dialog::Mask(action), window, cx);
+        self.sim.input.update(cx, |input, cx| {
+            input.set_value(String::new(), window, cx);
+        });
+        self.sim.input.read(cx).focus_handle(cx).focus(window, cx);
+        cx.notify();
+    }
+
+    fn sim_mask_dialog(
+        &self,
+        action: MaskAction,
+        palette: &Palette,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::Div {
+        let (id, title, prompt) = match action {
+            MaskAction::Mark => (
+                "tn-mask-mark",
+                "Выделить группу",
+                "Маска (например, *.rs;*.md):",
+            ),
+            MaskAction::Unmark => (
+                "tn-mask-unmark",
+                "Снять выделение группы",
+                "Маска (например, *.tmp):",
+            ),
+        };
+        let mark = matches!(action, MaskAction::Mark);
+        let can_apply = !self.sim.input.read(cx).value().trim().is_empty();
+        let body = v_flex()
+            .gap_1()
+            .child(div().text_color(palette.text_muted).child(prompt))
+            .child(Self::sim_input(
+                &self.sim.input,
+                id,
+                "Маска",
+                palette,
+                window,
+                false,
+                cx,
+            ))
+            .children(self.sim_error(palette));
+        self.sim_card(title, DIALOG_WIDTH, palette, true, cx)
+            .child(self.sim_body(body))
+            .child(
+                dialog::footer(palette)
+                    .child(
+                        self.sim_button("tn-mask-apply", "Ок", 0)
+                            .primary()
+                            .disabled(!can_apply)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.sim_accept_mask(
+                                    if mark {
+                                        MaskAction::Mark
+                                    } else {
+                                        MaskAction::Unmark
+                                    },
+                                    window,
+                                    cx,
+                                );
+                            })),
+                    )
+                    .child(
+                        self.sim_button("tn-mask-cancel", "Отмена", 1)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.sim_request_close(window, cx);
+                            })),
+                    ),
+            )
+    }
+
+    fn sim_accept_mask(&mut self, action: MaskAction, window: &mut Window, cx: &mut Context<Self>) {
+        let mask = self.sim.input.read(cx).value().to_string();
+        let mask = mask.trim().to_string();
+        if mask.is_empty() {
+            return;
+        }
+        let mark = matches!(action, MaskAction::Mark);
+        let side = self.sim.model.active;
+        let changed = self.sim.model.mark_by_mask(side, &mask, mark);
+        self.sim.model.status = if mark {
+            format!("Отмечено по маске: {changed}")
+        } else {
+            format!("Снято отметок по маске: {changed}")
+        };
+        self.sim_close(window, cx);
+    }
+
+    fn sim_open_split(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.sim.model.selected() else {
+            self.sim.model.status = "Выберите файл".into();
+            self.sim.focus.focus(window, cx);
+            cx.notify();
+            return;
+        };
+        let is_dir = self.sim.model.node(id).is_some_and(|node| node.is_dir());
+        if is_dir {
+            self.sim.model.status = "Разбить можно только файл".into();
+            self.sim.focus.focus(window, cx);
+            cx.notify();
+            return;
+        }
+        self.sim.split_delete_source = false;
+        self.sim_show(Dialog::Split, window, cx);
+        self.sim.input.update(cx, |input, cx| {
+            input.set_value("1M".to_string(), window, cx);
+            input.set_selected_range(0..2, cx);
+        });
+        self.sim.input.read(cx).focus_handle(cx).focus(window, cx);
+        cx.notify();
+    }
+
+    fn sim_split_dialog(
+        &self,
+        palette: &Palette,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::Div {
+        let name = self
+            .sim
+            .model
+            .selected()
+            .and_then(|id| self.sim.model.node(id))
+            .map(|node| node.name.clone())
+            .unwrap_or_else(|| "(файл отсутствует)".into());
+        let can_apply = !self.sim.input.read(cx).value().trim().is_empty();
+        let delete_label = if self.sim.split_delete_source {
+            "Удалить"
+        } else {
+            "Оставить"
+        };
+        let body = v_flex()
+            .gap_1()
+            .child(
+                div()
+                    .text_color(palette.text_muted)
+                    .child("Размер части (например, 1M):"),
+            )
+            .child(Self::sim_input(
+                &self.sim.input,
+                "tn-split-size",
+                "Размер части",
+                palette,
+                window,
+                false,
+                cx,
+            ))
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .gap_2()
+                    .px_2()
+                    .border_1()
+                    .border_color(palette.border)
+                    .rounded(px(RADIUS_CONTROL))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_color(palette.text_muted)
+                            .child("Исходник после разрезания:"),
+                    )
+                    .child(
+                        controls::text_button("tn-split-source", format!("{delete_label} ▾"))
+                            .track_focus(&self.sim.button_focus[3])
+                            .ghost()
+                            .accessibility_label(format!(
+                                "Исходник после разрезания: {delete_label}"
+                            ))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.sim.split_delete_source = !this.sim.split_delete_source;
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .children(self.sim_error(palette));
+        self.sim_card(
+            format!("Разбить файл: {name}"),
+            DIALOG_WIDTH,
+            palette,
+            true,
+            cx,
+        )
+        .child(self.sim_body(body))
+        .child(
+            dialog::footer(palette)
+                .child(
+                    self.sim_button("tn-split-apply", "Ок", 0)
+                        .primary()
+                        .disabled(!can_apply)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.sim_accept_split(window, cx);
+                        })),
+                )
+                .child(
+                    self.sim_button("tn-split-cancel", "Отмена", 1)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.sim_request_close(window, cx);
+                        })),
+                ),
+        )
+    }
+
+    fn sim_accept_split(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.sim.model.selected() else {
+            return;
+        };
+        let text = self.sim.input.read(cx).value().to_string();
+        let Some(part) = parse_size(&text) else {
+            self.sim.error = Some("Размер части: пример «700K», «2M», «1024»".into());
+            cx.notify();
+            return;
+        };
+        let source_name = self
+            .sim
+            .model
+            .node(id)
+            .map(|node| node.name.clone())
+            .unwrap_or_default();
+        let delete_source = self.sim.split_delete_source;
+        match self.sim.model.split_file(id, part, delete_source) {
+            Ok(names) => {
+                let dir = self.sim.model.directory_path(self.sim.model.active);
+                let total = names.len();
+                let sample: Vec<_> = names.iter().take(4).cloned().collect();
+                let mut body = format!("«{source_name}» разбит на {total} частей ({dir}).");
+                body.push_str("\n\n");
+                for name in sample {
+                    body.push_str(&format!("{name}\n"));
+                }
+                if total > 4 {
+                    body.push_str(&format!("… и ещё {}", total - 4));
+                }
+                if delete_source {
+                    body.push_str("\n\nИсходный файл удалён после успешного разрезания.");
+                }
+                self.sim_show(
+                    Dialog::Report {
+                        title: "Разбить файл".into(),
+                        body,
+                        context: None,
+                    },
+                    window,
+                    cx,
+                );
+            }
+            Err(message) => {
+                self.sim.error = Some(message);
+                cx.notify();
+            }
+        }
+    }
+
+    fn sim_open_drive_pick(&mut self, side: Side, window: &mut Window, cx: &mut Context<Self>) {
+        let drives = ["C:\\", "D:\\"];
+        // Windows-style mock paths: "C:\Backup\..." — текущий диск это корень.
+        let cwd = self.sim.model.directory_path(side);
+        let current = cwd
+            .split_once('\\')
+            .map(|(root, _)| format!("{root}\\"))
+            .unwrap_or_else(|| cwd.clone());
+        let items: Vec<String> = drives
+            .iter()
+            .map(|drive| {
+                if drive.eq_ignore_ascii_case(&current) {
+                    format!("* {drive}")
+                } else {
+                    (*drive).to_string()
+                }
+            })
+            .collect();
+        let cursor = drives
+            .iter()
+            .position(|drive| drive.eq_ignore_ascii_case(&current))
+            .unwrap_or(0);
+        self.sim_show(
+            Dialog::Pick {
+                side,
+                title: "Выбор диска".into(),
+                items,
+            },
+            window,
+            cx,
+        );
+        self.sim.result_cursor = cursor;
+        self.sim.result_scroll.scroll_to_item(cursor);
+        cx.notify();
+    }
+
+    fn sim_pick_dialog(&self, palette: &Palette, cx: &mut Context<Self>) -> gpui_kit::Div {
+        let (title, items) = match &self.sim.dialog {
+            Some(Dialog::Pick { title, items, .. }) => (title.clone(), items.clone()),
+            _ => (String::new(), Vec::new()),
+        };
+        let mut rows = v_flex()
+            .id("tn-pick-items")
+            .h(px(96.))
+            .track_focus(&self.sim.result_focus)
+            .track_scroll(&self.sim.result_scroll)
+            .overflow_y_scroll()
+            .bg(palette.content)
+            .border_1()
+            .border_color(palette.border);
+        for (index, item) in items.iter().enumerate() {
+            let selected = index == self.sim.result_cursor;
+            let state = look(selected, false, false, true);
+            let accent = selected;
+            rows = rows.child(
+                h_flex()
+                    .id(("tn-pick-item", index))
+                    .w_full()
+                    .h(ROW_HEIGHT)
+                    .flex_shrink_0()
+                    .px_2()
+                    .gap_2()
+                    .items_center()
+                    .text_color(if accent { palette.accent } else { palette.text })
+                    .when(selected, |row| {
+                        row.bg(list::row_background(state, palette))
+                            .text_color(list::row_foreground(state, palette))
+                    })
+                    .hover(move |style| style.bg(palette.row_hover))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            this.sim_accept_pick_at(index, window, cx);
+                        }),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_color(palette.text_muted)
+                            .child(format!("{}.", index + 1)),
+                    )
+                    .child(div().flex_1().min_w_0().truncate().child(item.clone())),
+            );
+        }
+        let body = v_flex()
+            .gap_1()
+            .child(rows)
+            .children(self.sim_error(palette));
+        self.sim_card(title, DIALOG_WIDTH, palette, true, cx)
+            .child(self.sim_body(body))
+            .child(
+                dialog::footer(palette)
+                    .child(
+                        self.sim_button("tn-pick-apply", "Открыть", 0)
+                            .primary()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.sim_accept_pick(window, cx);
+                            })),
+                    )
+                    .child(
+                        self.sim_button("tn-pick-cancel", "Отмена", 1)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.sim_request_close(window, cx);
+                            })),
+                    ),
+            )
+    }
+
+    fn sim_accept_pick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let index = self.sim.result_cursor;
+        self.sim_accept_pick_at(index, window, cx);
+    }
+
+    fn sim_accept_pick_at(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Dialog::Pick { side, items, .. }) = self.sim.dialog.clone() else {
+            return;
+        };
+        let Some(item) = items.get(index).cloned() else {
+            return;
+        };
+        let path = item.trim_start_matches("* ").to_string();
+        self.sim_close(window, cx);
+        if let Err(message) = self.sim.model.open_path(side, &path) {
+            self.sim.model.status = message;
+        } else {
+            self.sim.model.status = format!("Открыт {path}");
+        }
+        self.sim.focus.focus(window, cx);
+        self.sim_scroll_cursor();
+        cx.notify();
+    }
+
+    fn sim_report_dialog(&self, palette: &Palette, cx: &mut Context<Self>) -> gpui_kit::Div {
+        let (title, body, context) = match &self.sim.dialog {
+            Some(Dialog::Report {
+                title,
+                body,
+                context,
+            }) => (title.clone(), body.clone(), context.clone()),
+            _ => (String::new(), String::new(), None),
+        };
+        // Each line is its own block: a raw `\n` inside a string child is
+        // collapsed by the renderer, so split the report body explicitly.
+        let mut content = v_flex().gap_1();
+        for line in body.lines() {
+            content = content.child(div().child(line.to_string()));
+        }
+        if let Some(context) = context {
+            content = content.child(div().text_color(palette.text_muted).child(context));
+        }
+        self.sim_card(title, DIALOG_WIDTH, palette, true, cx)
+            .child(self.sim_body(content))
+            .child(
+                dialog::footer(palette).child(
+                    self.sim_button("tn-report-ok", "Ок", 0)
+                        .primary()
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.sim_request_close(window, cx);
+                        })),
+                ),
             )
     }
 }
